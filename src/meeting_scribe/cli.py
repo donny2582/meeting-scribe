@@ -1,5 +1,11 @@
 r"""命令列介面（核心工作見 :mod:`meeting_scribe.tasks`）。
 
+執行方式（命令列版本，由 __main__.py 轉交過來，不直接執行本檔）：
+    .\.venv\Scripts\python.exe -m meeting_scribe --help                   # 列出全部子指令
+    .\.venv\Scripts\python.exe -m meeting_scribe <子指令> --help          # 某個子指令的參數
+    .\.venv\Scripts\python.exe -m meeting_scribe show-keys                # 例：查看金鑰設定狀態
+    測試：.\.venv\Scripts\python.exe -m pytest tests
+
 不開視窗、改用打字下指令操作程式。用途：
 
 1. 測試與除錯：不必一直點視窗，一行指令就能重跑。
@@ -42,6 +48,7 @@ from meeting_scribe.config import (
     mask_secret,
     set_secret,
 )
+from meeting_scribe.config_types import AppConfig
 from meeting_scribe.postprocess.lang_detect import LanguageRegistry
 from meeting_scribe.stt import ENGINE_NAMES
 from meeting_scribe.stt.base import SttError
@@ -84,7 +91,7 @@ def _glossary_args(args: argparse.Namespace) -> list[Path]:
     return [Path(p) for p in args.glossary] if args.glossary else tasks.default_glossaries()
 
 
-def _langs(codes: list[str] | None, cfg: dict, registry: LanguageRegistry) -> list[str]:
+def _langs(codes: list[str] | None, cfg: AppConfig, registry: LanguageRegistry) -> list[str]:
     """整理會議語言清單（例如 --languages zh en ja），交給 tasks.normalize_languages 檢查。
 
     打了不認識的語言代碼會出現 ValueError，這裡轉成 SystemExit：

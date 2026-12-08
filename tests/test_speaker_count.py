@@ -1,4 +1,10 @@
-"""「轉錄」分頁的預估講者人數：只有 Azure 可以指定；Soniox、OpenAI 鎖定為「自動」，也不會送出。"""
+r"""「轉錄」分頁的預估講者人數：只有 Azure 可以指定；Soniox、OpenAI 鎖定為「自動」，也不會送出。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_speaker_count.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_speaker_count.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 from pathlib import Path

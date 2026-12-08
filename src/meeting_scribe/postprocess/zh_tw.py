@@ -1,4 +1,8 @@
-"""中文字形轉換：簡體 → 臺灣繁體（含臺灣慣用詞，OpenCC s2twp）。
+r"""中文字形轉換：簡體 → 臺灣繁體（含臺灣慣用詞，OpenCC s2twp）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：selftest.py、stt/soniox_stt.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_soniox.py
 
 部分引擎（例如 Soniox）的中文只有 ``zh``，輸出可能是簡體或混用。這裡先以 OpenCC 做確定性的轉換，
 確保逐字稿一定是繁體；之後第 1 階段的 LLM 會再做「臺灣在地化」校潤（見 postprocess/localize.py）。

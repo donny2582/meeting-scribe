@@ -1,4 +1,9 @@
-"""音訊前處理（SPEC 3.1 ①）：ffmpeg 轉 16kHz 單聲道、音量正規化、輸出 FLAC。"""
+r"""音訊前處理（SPEC 3.1 ①）：ffmpeg 轉 16kHz 單聲道、音量正規化、輸出 FLAC。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：cli.py、diagnostics.py、gui/audio_range.py、gui/main_window.py 等 12 個檔案
+    測試：很多測試檔都會用到（5 個），請執行全部測試：.\.venv\Scripts\python.exe -m pytest
+"""
 
 from __future__ import annotations
 
@@ -9,9 +14,9 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from meeting_scribe.config import assets_dir
+from meeting_scribe.config_types import AppConfig
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +51,7 @@ class AudioInfo:
     size_bytes: int
 
 
-def find_ffmpeg(cfg: dict[str, Any] | None = None) -> Path:
+def find_ffmpeg(cfg: AppConfig | None = None) -> Path:
     """尋找 ffmpeg：設定值 → assets\\ffmpeg\\ffmpeg.exe → 系統 PATH。"""
     configured = (cfg or {}).get("general", {}).get("ffmpeg_path", "")
     candidates = [Path(configured)] if configured else []

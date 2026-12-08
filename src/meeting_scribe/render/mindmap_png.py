@@ -1,7 +1,11 @@
-"""心智圖 PNG（SPEC 9.4）：由左往右展開的樹狀圖（logic chart），用 Pillow 自行繪製。
+r"""心智圖 PNG（SPEC 9.4）：由左往右展開的樹狀圖（logic chart），用 Pillow 自行繪製。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：render/mindmap_xmind.py、selftest.py、tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_render_minutes.py
 
 - 根節點＝會議名稱；第 1 層的分支用不同顏色；節點文字超過 20 字自動換行。
-- 字型：微軟正黑體；找不到時改用 assets\\fonts 內附的 Noto Sans TC，再找不到才用 Pillow 內建字型。
+- 字型：微軟正黑體；找不到時改用 assets\fonts 內附的 Noto Sans TC，再找不到才用 Pillow 內建字型。
 - 寬度至少 2400 px（可清楚放進簡報）；節點多時自動加高。
 """
 
@@ -79,7 +83,7 @@ def _build(node: MindNode, depth: int, color: str, draw: ImageDraw.ImageDraw) ->
     widths = [draw.textbbox((0, 0), ln, font=font)[2] for ln in lines]
     line_h = int(FONT_SIZES[lvl] * 1.35)
     px, py = PAD[lvl]
-    box = _Box(node, depth, lines, max(widths) + 2 * px, line_h * len(lines) + 2 * py, color=color)
+    box = _Box(node, depth, lines, int(max(widths)) + 2 * px, line_h * len(lines) + 2 * py, color=color)
     for i, child in enumerate(node.children):
         c = PALETTE[i % len(PALETTE)] if depth == 0 else color
         box.children.append(_build(child, depth + 1, c, draw))
@@ -155,6 +159,8 @@ def render_mindmap_png(root: MindNode, path: Path, min_width: int = MIN_WIDTH) -
         lvl = min(b.depth, 3)
         font = load_font(FONT_SIZES[lvl], bold=b.depth <= 1)
         rect = [b.x, b.y, b.x + b.w, b.y + b.h]
+        fill: str | tuple[int, int, int]  # 顏色可以是 "#RRGGBB" 或 (R, G, B)
+        outline: str | tuple[int, int, int]
         if b.depth <= 1:
             fill, outline, text_color = b.color, b.color, "white"
         elif b.depth == 2:

@@ -1,4 +1,10 @@
-"""AI 校正的比對：時間碼對齊（容錯）、淡橘／淡黃／淡綠標記、逐列還原講者、輸出與比對 txt、選擇校正方式。"""
+r"""AI 校正的比對：時間碼對齊（容錯）、淡橘／淡黃／淡綠標記、逐列還原講者、輸出與比對 txt、選擇校正方式。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_ai_review.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_ai_review.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 from pathlib import Path

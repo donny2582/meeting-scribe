@@ -1,4 +1,8 @@
-"""會議紀錄 .docx（SPEC 9.1、9.2）。
+r"""會議紀錄 .docx（SPEC 9.1、9.2）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_render_minutes.py
 
 版面依三份參考文件實際量測：
 - A4 直式；邊界上 2.5、下 2.0、左右 3.0 公分；中文標楷體、英數 Times New Roman。
@@ -16,12 +20,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
-from typing import Any
 
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX, WD_LINE_SPACING
 from docx.shared import Cm, Pt
+from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
+from meeting_scribe.config_types import AppConfig
 from meeting_scribe.models import Summary, SummaryItem
 from meeting_scribe.render.docx_common import new_document
 from meeting_scribe.render.docx_transcript import _set_font, available_path, output_filename
@@ -77,8 +83,9 @@ class MinutesWriter:
         sec.left_margin = sec.right_margin = Cm(3.0)
 
     # ---- 段落 ----
-    def _para(self, line_pt: float, align: Any = None, left: float | None = None, hanging: float | None = None,
-              before: float = 0.0) -> Any:
+    def _para(self, line_pt: float, align: WD_ALIGN_PARAGRAPH | None = None, left: float | None = None,
+              hanging: float | None = None, before: float = 0.0) -> Paragraph:
+        """新增段落：固定行高 line_pt、段後 0；left／hanging 為左縮排與凸排（公分）。"""
         p = self.d.add_paragraph()
         f = p.paragraph_format
         f.line_spacing_rule = WD_LINE_SPACING.EXACTLY
@@ -92,8 +99,9 @@ class MinutesWriter:
             f.first_line_indent = Cm(-(hanging or 0))
         return p
 
-    def title(self, text: str, size: float = 18) -> Any:
-        runs = []
+    def title(self, text: str, size: float = 18) -> list[Run]:
+        """會議名稱（置中粗體；多行名稱每行一段）。"""
+        runs: list[Run] = []
         for line in [ln.strip() for ln in text.splitlines() if ln.strip()] or ["未命名會議"]:
             p = self._para(28, WD_ALIGN_PARAGRAPH.CENTER)
             run = p.add_run(line)
@@ -101,14 +109,14 @@ class MinutesWriter:
             runs.append(run)
         return runs
 
-    def heading(self, text: str) -> Any:
+    def heading(self, text: str) -> Paragraph:
         """壹、會議時間：…（16 pt 粗體、固定行高 28 pt）。"""
         p = self._para(28)
         _set_font(p.add_run(text), 16, bold=True)
         return p
 
     def body(self, level: int, text: str, n: int, pending: bool = False, note: str = "",
-             reason: str = "") -> Any:
+             reason: str = "") -> Paragraph:
         """內文條目（14 pt、左右對齊、凸排）；note 為回溯註解，pending 時黃色醒目提示。"""
         left, hanging = LEVEL_INDENT[min(level, 3)]
         p = self._para(24, WD_ALIGN_PARAGRAPH.JUSTIFY, left, hanging, before=3.6 if level == 0 else 0)
@@ -167,7 +175,7 @@ class MinutesWriter:
 
 
 def render_minutes(
-    doc: TranscriptDocument, summary: Summary, times: Times, out_dir: Path, cfg: dict[str, Any] | None = None,
+    doc: TranscriptDocument, summary: Summary, times: Times, out_dir: Path, cfg: AppConfig | None = None,
     progress: Callable[[float, str], None] | None = None,
 ) -> Path:
     """產出會議紀錄 .docx，回傳檔案路徑。"""
@@ -209,8 +217,8 @@ def render_minutes(
         w.heading("陸、結論：" if mcfg.get("conclusion_numbered", True) else "結論：")
         for n, section in enumerate(summary.conclusions, start=1):
             w.body(0, section.title, n)
-            for k, item in enumerate(section.items, start=1):
-                w.item_tree(item, 1, k, times)
+            for k, entry in enumerate(section.items, start=1):
+                w.item_tree(entry, 1, k, times)
 
     if info.want_action_table and summary.action_items:
         report(80, f"會議紀錄 .docx：待辦事項追蹤表（{len(summary.action_items)} 項）")

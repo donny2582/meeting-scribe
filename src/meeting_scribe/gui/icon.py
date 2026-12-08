@@ -1,6 +1,10 @@
-"""程式圖示，視窗、桌面捷徑與安裝檔共用。
+r"""程式圖示，視窗、桌面捷徑與安裝檔共用。
 
-有 ``assets\\icon.png`` 時使用這張圖（建議正方形、至少 256 × 256）；沒有時畫出藍底白色「紀」。
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/main_window.py、gui/shortcut.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_selftest.py
+
+有 ``assets\icon.png`` 時使用這張圖（建議正方形、至少 256 × 256）；沒有時畫出藍底白色「紀」。
 """
 
 from __future__ import annotations
@@ -65,7 +69,7 @@ def write_ico(path: Path, sizes: tuple[int, ...] = (16, 24, 32, 48, 64, 256)) ->
         buf.open(QIODevice.OpenModeFlag.WriteOnly)
         make_pixmap(size).save(buf, "PNG")
         buf.close()
-        pngs.append(bytes(data))
+        pngs.append(bytes(data.data()))  # QByteArray → bytes
     header = struct.pack("<HHH", 0, 1, len(sizes))
     offset = 6 + 16 * len(sizes)
     entries = b""

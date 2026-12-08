@@ -1,4 +1,8 @@
-"""Anthropic Claude 實作（官方 SDK）。
+r"""Anthropic Claude 實作（官方 SDK）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：llm/__init__.py
+    測試：很多測試檔都會用到（4 個），請執行全部測試：.\.venv\Scripts\python.exe -m pytest
 
 - 各工作的模型與 effort 由設定檔 ``[llm.anthropic.models]``、``[llm.anthropic.effort]`` 指定，不寫死在程式中。
 - 以結構化輸出（output_config.format = json_schema）取得保證可解析的 JSON。
@@ -10,16 +14,31 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Literal
 
 import anthropic
+from anthropic.types import Message, MessageParam, OutputConfigParam
+from anthropic.types.beta import BetaMessage, BetaMessageParam, BetaOutputConfigParam
 
 from meeting_scribe.config import get_secret
+from meeting_scribe.config_types import AppConfig
+from meeting_scribe.json_types import JsonObject, JsonValue
 from meeting_scribe.llm.base import LLMClient, LLMError
 
 log = logging.getLogger(__name__)
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+#: 推理強度（SDK 只接受這幾個值）
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+def _effort(value: str | None) -> Effort | None:
+    """設定檔的文字 → SDK 接受的推理強度；不認得的值當作沒設定（使用模型預設）。"""
+    match value:
+        case "low" | "medium" | "high" | "xhigh" | "max":
+            return value
+    return None
 
 
 class AnthropicLLM(LLMClient):
@@ -27,7 +46,7 @@ class AnthropicLLM(LLMClient):
 
     name = "anthropic"
 
-    def __init__(self, cfg: dict[str, Any], api_key: str | None = None) -> None:
+    def __init__(self, cfg: AppConfig, api_key: str | None = None) -> None:
         super().__init__()
         key = api_key or get_secret("anthropic_api_key")
         if not key:
@@ -43,39 +62,52 @@ class AnthropicLLM(LLMClient):
             timeout=float(llm_cfg.get("timeout_sec", 600)),
         )
 
-    def complete_json(self, system: str, user: str, schema: dict[str, Any], task: str,
-                      max_tokens: int = 16000) -> dict[str, Any]:
+    def complete_json(self, system: str, user: str, schema: JsonObject, task: str,
+                      max_tokens: int = 16000) -> JsonObject:
+        """送出一次請求（結構化輸出），回傳符合 schema 的 JSON 物件。"""
         model = self.model_for(task)
         if not model:
             raise LLMError(f"尚未設定「{task}」使用的 Anthropic 模型", fatal=True)
-        output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": schema}}
-        if self.efforts.get(task):
-            output_config["effort"] = self.efforts[task]
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "max_tokens": max_tokens,
-            "system": system,
-            "messages": [{"role": "user", "content": user}],
-            "output_config": output_config,
-        }
+        effort = _effort(self.efforts.get(task))
+        json_schema = dict[str, object](schema)
         import time
 
         t0 = time.perf_counter()
         log.debug("Anthropic 呼叫開始：工作=%s 模型=%s effort=%s 系統提示 %d 字、內容 %d 字、max_tokens=%d、備援=%s",
                   task, model, self.efforts.get(task, "—"), len(system), len(user), max_tokens, self.use_fallbacks)
+        response: Message | BetaMessage
         try:
             stream = max_tokens > 16000  # 輸出很長時用串流，避免 HTTP 逾時
-            if self.use_fallbacks:
+            if self.use_fallbacks:  # 伺服器端備援要用 beta 版 API（參數型別是 Beta 開頭的）
+                beta_messages: list[BetaMessageParam] = [{"role": "user", "content": user}]
+                beta_config: BetaOutputConfigParam = {"format": {"type": "json_schema", "schema": json_schema}}
+                if effort:
+                    beta_config["effort"] = effort
                 if stream:
-                    with self.client.beta.messages.stream(betas=[FALLBACK_BETA], fallbacks="default", **kwargs) as s:
-                        response = s.get_final_message()
+                    with self.client.beta.messages.stream(
+                        betas=[FALLBACK_BETA], fallbacks="default", model=model, max_tokens=max_tokens,
+                        system=system, messages=beta_messages, output_config=beta_config,
+                    ) as beta_stream:
+                        response = beta_stream.get_final_message()
                 else:
-                    response = self.client.beta.messages.create(betas=[FALLBACK_BETA], fallbacks="default", **kwargs)
-            elif stream:
-                with self.client.messages.stream(**kwargs) as s:
-                    response = s.get_final_message()
+                    response = self.client.beta.messages.create(
+                        betas=[FALLBACK_BETA], fallbacks="default", model=model, max_tokens=max_tokens,
+                        system=system, messages=beta_messages, output_config=beta_config,
+                    )
             else:
-                response = self.client.messages.create(**kwargs)
+                messages: list[MessageParam] = [{"role": "user", "content": user}]
+                config: OutputConfigParam = {"format": {"type": "json_schema", "schema": json_schema}}
+                if effort:
+                    config["effort"] = effort
+                if stream:
+                    with self.client.messages.stream(
+                        model=model, max_tokens=max_tokens, system=system, messages=messages, output_config=config,
+                    ) as plain_stream:
+                        response = plain_stream.get_final_message()
+                else:
+                    response = self.client.messages.create(
+                        model=model, max_tokens=max_tokens, system=system, messages=messages, output_config=config,
+                    )
         except anthropic.AuthenticationError as exc:
             raise LLMError("Anthropic API 金鑰無效", fatal=True) from exc
         except anthropic.PermissionDeniedError as exc:
@@ -101,13 +133,15 @@ class AnthropicLLM(LLMClient):
             raise LLMError("模型輸出超過長度上限，請調小設定中的批次大小")
         text = next((b.text for b in response.content if b.type == "text"), "")
         try:
-            data = json.loads(text)
+            data: JsonValue = json.loads(text)
         except json.JSONDecodeError as exc:
             raise LLMError("模型回傳的內容不是有效的 JSON") from exc
+        if not isinstance(data, dict):
+            raise LLMError("模型回傳的 JSON 不是物件")
         return data
 
     @staticmethod
-    def _record(response: Any, task: str) -> None:
+    def _record(response: Message | BetaMessage, task: str) -> None:
         """記錄用量（快取讀寫的 token 也算入輸入，費用估算偏保守）。"""
         from meeting_scribe import usage as usage_log
 

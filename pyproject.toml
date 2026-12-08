@@ -1,23 +1,78 @@
+# pyproject.toml：Python 專案的總設定檔（TOML 格式）。
+# 一個檔案集中記錄「這個專案是什麼」以及各種開發工具（pytest、ruff、mypy）的設定，
+# 工具執行時會自動來這裡讀取自己的區段，所以指令不必每次都加一堆參數。
+#
+# 語法小提醒：[區段名稱] 開始一個區段；[[區段名稱]] 表示「同名區段可以有好幾個」（清單）；
+#             # 之後是註解；字串用雙引號；清單用 [ ]。
+# 轉 Rust 時：本檔對應 Cargo.toml（[project] ≈ [package]、[project.scripts] ≈ [[bin]]）。
+
+# ── 1. 打包方式 ─────────────────────────────────────────────────────
+
+# 用 setuptools 把專案打包成可安裝的套件（pip install -e . 時使用）。
+# 注意：正式的安裝檔（.exe）是用 PyInstaller＋Inno Setup 產生，見 scripts\build.ps1。
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["setuptools>=68"]                # 打包前需要先安裝的工具
+build-backend = "setuptools.build_meta"     # 實際負責打包的程式
+
+# ── 2. 專案基本資料 ─────────────────────────────────────────────────
 
 [project]
-name = "meeting-scribe"
-version = "0.5.6"
+name = "meeting-scribe"                          # 套件名稱（pip 用，所以用連字號）
+version = "0.5.6"                                # 版本號：發佈新版時要更新（「版本」分頁與安裝檔都會用到）
 description = "會議紀錄產生器（MeetingScribe）"
-requires-python = ">=3.11"
+requires-python = ">=3.11"                       # 最低需要的 Python 版本
 
+# 安裝後多一個指令：在終端機打 meeting-scribe，就會執行 meeting_scribe/__main__.py 的 main()
 [project.scripts]
 meeting-scribe = "meeting_scribe.__main__:main"
 
+# 程式碼放在 src 資料夾（src 版面配置），打包時去 src 裡面找套件
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# ── 3. 測試（pytest）：.venv\Scripts\python.exe -m pytest ─────────────
+
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]
+testpaths = ["tests"]       # 只到 tests 資料夾找測試（檔名 test_*.py、函式 test_*）
+pythonpath = ["src"]        # 測試時把 src 加入匯入路徑，才能 import meeting_scribe
+
+# ── 4. 程式風格檢查（ruff）：.venv\Scripts\python.exe -m ruff check src tests ──
 
 [tool.ruff]
-line-length = 110
-target-version = "py311"
+line-length = 110           # 每行最多 110 個字元（中文字也算 1 個）
+target-version = "py311"    # 以 Python 3.11 的語法為準（不使用更新版本才有的語法）
+
+# ── 5. 型別檢查（mypy）：.venv\Scripts\python.exe -m mypy ─────────────
+# 核心模組（非 GUI）用最嚴格的檢查，而且不准寫 Any——每個值都要有明確型別，方便日後轉成 Rust。
+# 執行結果要顯示「Success: no issues found」。
+
+[tool.mypy]
+python_version = "3.11"           # 以 Python 3.11 的規則檢查
+mypy_path = "src"                 # 去 src 找 meeting_scribe 套件
+packages = ["meeting_scribe"]     # 要檢查的套件（不加參數執行 mypy 就檢查整個套件）
+plugins = ["pydantic.mypy"]       # 讓 mypy 看得懂 pydantic 模型（BaseModel 的欄位與建構參數）
+strict = true                     # 嚴格模式：函式參數與回傳值都要寫型別、不能呼叫沒寫型別的函式等
+disallow_any_explicit = true      # 不准自己寫 Any（Any＝「什麼都可以」，等於放棄檢查；Rust 沒有這種型別）
+warn_unreachable = true           # 提醒「永遠執行不到」的程式碼（通常代表判斷條件寫錯）
+
+# 例外 1：GUI（PySide6）日後轉 Rust 時會改用別的介面框架重寫，只做基本檢查
+# （仍會檢查呼叫核心的地方型別對不對，例如傳給 tasks 的設定是不是 AppConfig）。
+[[tool.mypy.overrides]]
+module = "meeting_scribe.gui.*"   # * 表示 gui 底下所有模組
+strict = false                    # 關閉嚴格模式
+disallow_any_explicit = false     # 允許寫 Any（Qt 有些回傳值很難標示）
+disallow_untyped_defs = false     # 允許沒寫型別的函式
+disallow_untyped_calls = false    # 允許呼叫沒寫型別的函式
+warn_return_any = false           # 回傳 Any 時不提醒
+warn_unreachable = false          # 不提醒執行不到的程式碼
+
+# 例外 2：沒有附型別資訊的第三方套件（OpenCC 繁簡轉換），匯入時不要報錯
+[[tool.mypy.overrides]]
+module = ["opencc", "opencc.*"]
+ignore_missing_imports = true
+
+# pydantic 外掛的額外檢查
+[tool.pydantic-mypy]
+init_forbid_extra = true                 # 建立模型時不能傳入模型沒有的欄位（拼錯欄位名稱會被抓出來）
+init_typed = true                        # 建立模型時，每個欄位的值型別都要對（例如 start 要給數字，不能給字串）
+warn_required_dynamic_aliases = true     # 欄位別名寫法有問題時提醒

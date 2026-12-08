@@ -1,6 +1,10 @@
-"""API 使用量與費用估算、每月費用上限。
+r"""API 使用量與費用估算、每月費用上限。
 
-- 每次呼叫雲端服務後記一筆到 ``%LOCALAPPDATA%\\MeetingScribe\\usage.csv``（UTF-8 含 BOM，可用 Excel 開啟）。
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：cli.py、diagnostics.py、gui/main_window.py、gui/settings.py 等 7 個檔案
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_usage.py
+
+- 每次呼叫雲端服務後記一筆到 ``%LOCALAPPDATA%\MeetingScribe\usage.csv``（UTF-8 含 BOM，可用 Excel 開啟）。
 - 費用為本程式估算：語音轉錄＝錄音時數 × 設定的每小時單價；文字整理＝tokens × 模型單價
   （assets/model_catalog.toml）。沒有單價的服務或模型只記用量、不計費用。
 - 一般 API 金鑰無法查詢實際帳單（需要管理員金鑰），實際金額以各服務的帳單為準。
@@ -16,9 +20,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from meeting_scribe.config import localappdata_dir
+from meeting_scribe.config_types import AppConfig
 
 log = logging.getLogger(__name__)
 
@@ -189,14 +193,14 @@ class BudgetStatus:
         return self.enabled and not self.exceeded and self.ratio >= self.warn_ratio
 
 
-def budget_status(cfg: dict[str, Any], now: datetime | None = None) -> BudgetStatus:
+def budget_status(cfg: AppConfig, now: datetime | None = None) -> BudgetStatus:
     """依設定 [budget] 與本月紀錄計算上限狀態。"""
     b = cfg.get("budget", {})
     used = summarize(load_records(), now).month_cost
     return BudgetStatus(float(b.get("monthly_limit_usd", 0) or 0), used, float(b.get("warn_ratio", 0.8)))
 
 
-def check_budget(cfg: dict[str, Any]) -> BudgetStatus:
+def check_budget(cfg: AppConfig) -> BudgetStatus:
     """開始新工作前檢查；已達上限時拋出 BudgetExceeded。"""
     status = budget_status(cfg)
     if status.exceeded:

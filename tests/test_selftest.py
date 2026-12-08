@@ -1,4 +1,10 @@
-"""第 5 階段：安裝後自我檢查（不需金鑰，在本機完成一次處理）與程式圖示。"""
+r"""第 5 階段：安裝後自我檢查（不需金鑰，在本機完成一次處理）與程式圖示。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_selftest.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_selftest.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import struct
 from pathlib import Path

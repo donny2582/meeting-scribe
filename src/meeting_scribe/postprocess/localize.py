@@ -1,4 +1,8 @@
-"""臺灣繁體中文在地化（LLM）。
+r"""臺灣繁體中文在地化（LLM）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_localize.py
 
 設定了文字整理處理服務（Anthropic 或 OpenAI）的金鑰時，凡是 ``SttResult.needs_zh_tw_localization`` 為 True 的轉錄結果
 （目前為 Soniox），轉錄完成後立即執行本步驟，之後的詞庫校正、翻譯、贅字刪除都以本步驟的結果為準：
@@ -20,9 +24,13 @@ import csv
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
+
+from pydantic import BaseModel, ValidationError
 
 from meeting_scribe.config import assets_dir
+from meeting_scribe.config_types import AppConfig
+from meeting_scribe.json_types import JsonObject
 from meeting_scribe.llm.base import LLMClient, LLMError
 from meeting_scribe.models import RawSegment, SttResult
 from meeting_scribe.postprocess.glossary import GlossaryEntry
@@ -32,7 +40,7 @@ log = logging.getLogger(__name__)
 
 ProgressFn = Callable[[float, str], None]
 
-SCHEMA: dict[str, Any] = {
+SCHEMA: JsonObject = {
     "type": "object",
     "properties": {
         "items": {
@@ -108,14 +116,50 @@ def _batches(items: list[tuple[str, str]], max_chars: int) -> list[list[tuple[st
     return out
 
 
-def validate_batch(sent: list[tuple[str, str]], data: dict[str, Any], max_change: float = 0.3) -> dict[str, str]:
+class ReplyItem(BaseModel):
+    """AI 回傳的一個片段（對應 SCHEMA 的 items[]）。"""
+
+    id: str
+    text: str
+
+
+class Reply(BaseModel):
+    """AI 回傳的整批結果（對應 SCHEMA）。"""
+
+    items: list[ReplyItem]
+
+
+class LocalizedText(TypedDict):
+    """暫存檔 localize.json 的一項：原文與校潤結果（原文相同才沿用）。"""
+
+    src: str
+    out: str
+
+
+#: localize.json 的整體結構：片段編號 → 原文與校潤結果
+LocalizeCheckpoint = dict[str, LocalizedText]
+
+
+def _read_checkpoint(checkpoint_file: Path | None) -> LocalizeCheckpoint:
+    """讀取 localize.json；沒有、損毀或格式不符時回傳空的。"""
+    from meeting_scribe import checkpoint
+
+    if checkpoint_file is None:
+        return {}
+    return checkpoint.read_as(checkpoint_file, LocalizeCheckpoint) or {}
+
+
+def validate_batch(sent: list[tuple[str, str]], data: JsonObject, max_change: float = 0.3) -> dict[str, str]:
     """檢查 LLM 回傳：編號相同、順序不變、長度變化不超過 max_change。通過時回傳 {id: 新文字}。"""
-    items = data.get("items")
-    if not isinstance(items, list) or [i.get("id") for i in items] != [sid for sid, _ in sent]:
+    try:
+        items = Reply.model_validate(data).items
+    except ValidationError as exc:
+        raise LLMError("回傳的格式與要求不符") from exc
+    if [i.id for i in items] != [sid for sid, _ in sent]:
         raise LLMError("回傳的片段編號或順序與輸入不一致")
     result: dict[str, str] = {}
     for (sid, original), item in zip(sent, items, strict=True):
-        text = str(item.get("text", "")).strip()
+        text = item.text.strip()
         if not text:
             raise LLMError("回傳了空白片段")
         if abs(len(text) - len(original)) > max(3, len(original) * max_change):
@@ -127,7 +171,7 @@ def validate_batch(sent: list[tuple[str, str]], data: dict[str, Any], max_change
 def localize_result(
     result: SttResult,
     llm: LLMClient,
-    cfg: dict[str, Any],
+    cfg: AppConfig,
     glossary: list[GlossaryEntry] | None = None,
     progress: ProgressFn | None = None,
     checkpoint_file: Path | None = None,
@@ -144,11 +188,11 @@ def localize_result(
 
     items = [(f"S{i:04d}", s.text) for i, s in enumerate(result.segments) if _is_chinese(s)]
     batches = _batches(items, max_chars)
-    saved: dict[str, dict[str, str]] = (checkpoint.read_json(checkpoint_file) or {}) if checkpoint_file else {}
+    saved = _read_checkpoint(checkpoint_file)
     updated: dict[str, str] = {}
     failed = reused = 0
     for n, batch in enumerate(batches, start=1):
-        if all(saved.get(sid, {}).get("src") == text for sid, text in batch):
+        if all(sid in saved and saved[sid]["src"] == text for sid, text in batch):
             updated.update({sid: saved[sid]["out"] for sid, _ in batch})
             reused += 1
             continue
@@ -188,9 +232,7 @@ def localize_result(
 
 def apply_checkpoint(result: SttResult, checkpoint_file: Path | None) -> tuple[SttResult, int, int]:
     """中斷時：把已存檔的批次套回結果。回傳（結果, 已完成段數, 中文段數）；仍標記為未完成在地化。"""
-    from meeting_scribe import checkpoint
-
-    saved = (checkpoint.read_json(checkpoint_file) or {}) if checkpoint_file else {}
+    saved = _read_checkpoint(checkpoint_file)
     total = sum(1 for s in result.segments if _is_chinese(s))
     done = 0
     segments = []

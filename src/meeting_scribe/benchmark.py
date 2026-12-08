@@ -1,4 +1,8 @@
-"""第 0 階段引擎評估（SPEC 5.3）。
+r"""第 0 階段引擎評估（SPEC 5.3）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_benchmark.py
 
 標準答案（reference）為 CSV（UTF-8，可含 BOM），欄位：
 ``start,end,speaker,lang,text``；時間可寫秒數（12.5）或時碼（00:00:12.50）。
@@ -26,6 +30,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from meeting_scribe.config_types import BenchmarkConfig
 from meeting_scribe.models import RawSegment, SttResult
 from meeting_scribe.postprocess.filler import remove_fillers_rule, strip_punct
 from meeting_scribe.postprocess.lang_detect import MIXED, LanguageRegistry, detect_language
@@ -326,7 +331,7 @@ def _mark(ok: bool | None) -> str:
     return "" if ok is None else (" ✔" if ok else " ✘")
 
 
-def render_report(reports: list[EngineReport], thresholds: dict, audio_name: str, lang_audio: str | None,
+def render_report(reports: list[EngineReport], thresholds: BenchmarkConfig, audio_name: str, lang_audio: str | None,
                   side_by_side: str | None = None) -> str:
     """產出 Markdown 比較表。沒有標準答案時，正確率相關指標顯示「需要標準答案」。"""
     th = thresholds

@@ -1,4 +1,8 @@
-"""逐字稿 .docx（SPEC 9.3）。
+r"""逐字稿 .docx（SPEC 9.3）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/document_page.py、render/docx_minutes.py、selftest.py、tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_document.py tests\test_docx_zh_tw.py
 
 - 字型：中文標楷體、英數 Times New Roman；A4，邊界上 2.5、下 2.0、左右 3.0 公分。
 - 內文 12 pt、固定行高 20 pt；標題 16 pt 粗體置中。

@@ -1,4 +1,10 @@
-"""Word 輸出的語言與字型：比照參考文件設定臺灣繁體中文，讓手機版 Word 不會顯示亂碼。"""
+r"""Word 輸出的語言與字型：比照參考文件設定臺灣繁體中文，讓手機版 Word 不會顯示亂碼。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_docx_zh_tw.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_docx_zh_tw.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import zipfile
 from pathlib import Path

@@ -1,4 +1,10 @@
-"""AI 校正（語意與講者角色）：建議、驗證、續跑、確認後套用、可復原。全部用模擬的 AI 回應，不花費用。"""
+r"""AI 校正（語意與講者角色）：建議、驗證、續跑、確認後套用、可復原。全部用模擬的 AI 回應，不花費用。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_semantic.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_semantic.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 from pathlib import Path
@@ -28,7 +34,7 @@ from meeting_scribe.postprocess.semantic import (
     suggest_reassignments,
     suggest_roles,
 )
-from meeting_scribe.transcript_io import TranscriptDocument
+from meeting_scribe.transcript_io import MeetingInfo, TranscriptDocument
 
 TEXTS = [("講者1", "好，我們開始開會，今天討論獨架防制。"), ("講者2", "公路據報告，修法預計11月完成。"),
          ("講者1", "好，請監理司補充。"), ("講者3", "監理司這邊沒有意見。")]
@@ -76,7 +82,7 @@ def test_suggest_fixes_combines_glossary_and_ai_and_resumes(tmp_path: Path) -> N
     ]}
     llm = FakeLLM([reply])
     ckpt = tmp_path / "semantic.json"
-    out = suggest_fixes(_lines(), {"title": "道安研商會議"}, ["講者1", "講者2", "講者3"], GLOSSARY, "【詞庫】",
+    out = suggest_fixes(_lines(), MeetingInfo(title="道安研商會議"), ["講者1", "講者2", "講者3"], GLOSSARY, "【詞庫】",
                         llm, 3000, None, ckpt)
     fixes = {f.index: f for f in out.fixes}
     assert fixes[0].corrected.endswith("毒駕防制。") and fixes[0].source == "AI"
@@ -85,7 +91,7 @@ def test_suggest_fixes_combines_glossary_and_ai_and_resumes(tmp_path: Path) -> N
     assert 2 not in fixes and out.rejected == 1
     assert llm.calls[0]["task"] == "correct" and "公路局報告" in llm.calls[0]["user"]  # AI 看到的是詞庫修正後的文字
     assert "道安研商會議" in llm.calls[0]["user"]
-    again = suggest_fixes(_lines(), {"title": "道安研商會議"}, ["講者1", "講者2", "講者3"], GLOSSARY, "【詞庫】",
+    again = suggest_fixes(_lines(), MeetingInfo(title="道安研商會議"), ["講者1", "講者2", "講者3"], GLOSSARY, "【詞庫】",
                           FakeLLM([]), 3000, None, ckpt)
     assert again.reused == 1 and len(again.fixes) == 2  # 內容沒變 → 沿用，不重複計費
 
@@ -93,10 +99,10 @@ def test_suggest_fixes_combines_glossary_and_ai_and_resumes(tmp_path: Path) -> N
 def test_suggest_fixes_batches_with_context_and_fatal_error(tmp_path: Path) -> None:
     llm = FakeLLM([{"items": []}, LLMError("額度不足", fatal=True)])
     with pytest.raises(LLMError):
-        suggest_fixes(_lines(), {}, [], [], "", llm, 30, None, tmp_path / "s.json")
+        suggest_fixes(_lines(), MeetingInfo(), [], [], "", llm, 30, None, tmp_path / "s.json")
     assert "前文（只供參考" in llm.calls[1]["user"]
     resumed = FakeLLM([{"items": []}, {"items": []}, {"items": []}])
-    out = suggest_fixes(_lines(), {}, [], [], "", resumed, 30, None, tmp_path / "s.json")
+    out = suggest_fixes(_lines(), MeetingInfo(), [], [], "", resumed, 30, None, tmp_path / "s.json")
     assert out.reused == 1 and len(resumed.calls) == 2  # 第 1 批沿用，從中斷處繼續
 
 
@@ -108,12 +114,12 @@ def test_suggest_roles() -> None:
         {"speaker": "講者9", "name": "不存在", "confidence": "高", "evidence": ["S0001"], "reason": "x"},
         {"speaker": "講者3", "name": "無法判斷", "confidence": "低", "evidence": [], "reason": ""},
     ]}])
-    out = suggest_roles(_lines(), {}, ["講者1", "講者2", "講者3"], set(), llm)
+    out = suggest_roles(_lines(), MeetingInfo(), ["講者1", "講者2", "講者3"], set(), llm)
     roles = {r.speaker: r for r in out.roles}
     assert roles["講者1"].name == "主席" and roles["講者1"].evidence == [0, 2]
     assert roles["講者2"].confidence == "低"  # 沒有依據片段 → 降為低
     assert set(roles) == {"講者1", "講者2"}
-    assert FakeLLM([]).calls == [] and suggest_roles(_lines(), {}, ["講者1"], {"講者1"}, FakeLLM([])).roles == []
+    assert FakeLLM([]).calls == [] and suggest_roles(_lines(), MeetingInfo(), ["講者1"], {"講者1"}, FakeLLM([])).roles == []
 
 
 def test_apply_skips_segments_changed_meanwhile(tmp_path: Path) -> None:
@@ -249,7 +255,7 @@ def test_roles_call_also_returns_merges() -> None:
         {"source": "講者9", "target": "講者1", "confidence": "高", "evidence": [], "reason": "不存在"},
         {"source": "講者1", "target": "講者1", "confidence": "高", "evidence": [], "reason": "自己"},
     ]}])
-    out = suggest_roles(_lines(), {}, ["講者1", "講者2", "講者3"], {"講者1", "講者2", "講者3"}, llm)
+    out = suggest_roles(_lines(), MeetingInfo(), ["講者1", "講者2", "講者3"], {"講者1", "講者2", "講者3"}, llm)
     assert [(m.source, m.target, m.evidence) for m in out.merges] == [("講者3", "講者2", [3])]
     assert "merges" in llm.calls[0]["user"]  # 都已命名時仍檢查是否要合併
 
@@ -262,15 +268,15 @@ def test_suggest_reassignments_validates_and_resumes(tmp_path: Path) -> None:
     ], "mixed": [{"id": "S0004", "reason": "同一段裡有提問又有回答"}, {"id": "S9999", "reason": "x"}]}
     llm = FakeLLM([reply])
     ckpt = tmp_path / "check.json"
-    out = suggest_reassignments(_lines(), {"title": "研商會"}, ["講者1", "講者2", "講者3"], {"講者1": "主席"},
+    out = suggest_reassignments(_lines(), MeetingInfo(title="研商會"), ["講者1", "講者2", "講者3"], {"講者1": "主席"},
                                 llm, 12000, None, ckpt)
     assert [(r.index, r.current, r.suggested) for r in out.reassigns] == [(1, "講者2", "講者3")]
     assert [(m.index, m.reason) for m in out.mixed] == [(3, "同一段裡有提問又有回答")]
     assert "講者1（主席）" in llm.calls[0]["user"]
-    again = suggest_reassignments(_lines(), {"title": "研商會"}, ["講者1", "講者2", "講者3"], {"講者1": "主席"},
+    again = suggest_reassignments(_lines(), MeetingInfo(title="研商會"), ["講者1", "講者2", "講者3"], {"講者1": "主席"},
                                   FakeLLM([]), 12000, None, ckpt)
     assert again.reused == 1 and len(again.reassigns) == 1  # 沿用，不重複計費
-    assert suggest_reassignments(_lines(), {}, ["講者1"], {}, FakeLLM([])).reassigns == []  # 只有一位講者不檢查
+    assert suggest_reassignments(_lines(), MeetingInfo(), ["講者1"], {}, FakeLLM([])).reassigns == []  # 只有一位講者不檢查
 
 
 def test_apply_speaker_changes(tmp_path: Path) -> None:

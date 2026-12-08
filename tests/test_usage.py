@@ -1,4 +1,10 @@
-"""使用量與費用估算、每月上限（使用者資料已由 conftest 隔離到暫存目錄）。"""
+r"""使用量與費用估算、每月上限（使用者資料已由 conftest 隔離到暫存目錄）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_usage.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_usage.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 from datetime import datetime

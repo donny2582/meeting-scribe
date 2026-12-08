@@ -1,4 +1,9 @@
-"""AI 校正的確認視窗：文字校正、講者角色、講者檢查三個分頁，使用者勾選（可修改建議內容）後才套用。"""
+r"""AI 校正的確認視窗：文字校正、講者角色、講者檢查三個分頁，使用者勾選（可修改建議內容）後才套用。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/document_page.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_ai_review.py tests\test_semantic.py
+"""
 
 from __future__ import annotations
 
@@ -215,13 +220,21 @@ class CorrectionDialog(QDialog):
     def _set_all(table: QTableWidget, state: Qt.CheckState) -> None:
         for row in range(table.rowCount()):
             item = table.item(row, 0)
-            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:  # 「只提醒」的列沒有勾選框
+            if item is not None and item.flags() & Qt.ItemFlag.ItemIsUserCheckable:  # 「只提醒」的列沒有勾選框
                 item.setCheckState(state)
 
     # ---- 結果 ----
     def _checked(self, table: QTableWidget, row: int) -> bool:
         item = table.item(row, 0)
+        if item is None:
+            return False
         return bool(item.flags() & Qt.ItemFlag.ItemIsUserCheckable) and item.checkState() == Qt.CheckState.Checked
+
+    @staticmethod
+    def _cell_text(table: QTableWidget, row: int, column: int) -> str:
+        """表格某一格的文字（格子不存在時當作空白）。"""
+        item = table.item(row, column)
+        return item.text().strip() if item is not None else ""
 
     def chosen_speaker_checks(self) -> tuple[list[SpeakerMerge], list[SegmentReassign]]:
         """勾選的講者檢查建議（合併講者、改講者）。"""
@@ -235,14 +248,14 @@ class CorrectionDialog(QDialog):
         """勾選的文字校正與講者角色建議（含使用者在表格中的修改）。"""
         fixes = []
         for row, fix in enumerate(self.suggestions.fixes):
-            if self.fix_table.item(row, 0).checkState() == Qt.CheckState.Checked:
-                text = self.fix_table.item(row, 4).text().strip()
+            if self._checked(self.fix_table, row):
+                text = self._cell_text(self.fix_table, row, 4)
                 if text and text != fix.original:
                     fixes.append(TextFix(fix.index, fix.original, text, fix.reason, fix.source))
         roles = []
         for row, role in enumerate(self.suggestions.roles):
-            if self.role_table.item(row, 0).checkState() == Qt.CheckState.Checked:
-                name = self.role_table.item(row, 2).text().strip()
+            if self._checked(self.role_table, row):
+                name = self._cell_text(self.role_table, row, 2)
                 if name:
                     roles.append(RoleSuggestion(role.speaker, name, role.confidence, role.evidence, role.reason))
         return fixes, roles

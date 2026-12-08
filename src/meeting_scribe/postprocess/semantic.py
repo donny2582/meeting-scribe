@@ -1,4 +1,8 @@
-"""產出文件前的「語意與角色上下文」校正建議（AI 建議 → 使用者確認後才套用）。
+r"""產出文件前的「語意與角色上下文」校正建議（AI 建議 → 使用者確認後才套用）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/correction_dialog.py、gui/document_page.py、postprocess/ai_review.py、tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_semantic.py
 
 1. 文字校正：
    - 詞庫規則：「常見誤寫 → 正確詞」（不花費用）。
@@ -21,10 +25,16 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, TypeVar
 
+from pydantic import BaseModel, ValidationError
+
+from meeting_scribe.json_types import JsonObject, JsonValue, as_object
 from meeting_scribe.llm.base import LLMClient, LLMError
 from meeting_scribe.postprocess.glossary import GlossaryEntry
+
+if TYPE_CHECKING:
+    from meeting_scribe.transcript_io import MeetingInfo, TranscriptDocument
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +44,7 @@ GENERIC_SPEAKER = re.compile(r"^(?:講者|speaker\s*)\d+$", re.IGNORECASE)  # �
 CONFIDENCE = ("高", "中", "低")
 PROMPT_VERSION = "2026-11-26"
 
-FIX_SCHEMA: dict[str, Any] = {
+FIX_SCHEMA: JsonObject = {
     "type": "object",
     "properties": {"items": {"type": "array", "items": {
         "type": "object",
@@ -44,7 +54,7 @@ FIX_SCHEMA: dict[str, Any] = {
     "required": ["items"], "additionalProperties": False,
 }
 
-ROLE_SCHEMA: dict[str, Any] = {
+ROLE_SCHEMA: JsonObject = {
     "type": "object",
     "properties": {"speakers": {"type": "array", "items": {
         "type": "object",
@@ -70,7 +80,7 @@ ROLE_SCHEMA: dict[str, Any] = {
     "required": ["speakers", "merges"], "additionalProperties": False,
 }
 
-CHECK_SCHEMA: dict[str, Any] = {
+CHECK_SCHEMA: JsonObject = {
     "type": "object",
     "properties": {"reassign": {"type": "array", "items": {
         "type": "object",
@@ -88,6 +98,87 @@ CHECK_SCHEMA: dict[str, Any] = {
     }}},
     "required": ["reassign", "mixed"], "additionalProperties": False,
 }
+
+# ---- AI 回傳的結構（對應上面三個 SCHEMA；欄位都有預設值，缺欄位時當作空白） ----
+class FixItem(BaseModel):
+    """文字校正：一個要修改的片段。"""
+
+    id: str = ""
+    text: str = ""
+    reason: str = ""
+
+
+class FixReply(BaseModel):
+    """FIX_SCHEMA 的回傳。"""
+
+    items: list[FixItem] = []
+
+
+class RoleItem(BaseModel):
+    """講者角色：一位講者的推測。"""
+
+    speaker: str = ""
+    name: str = ""
+    confidence: str = "低"
+    evidence: list[str] = []  # 片段編號（例：S0012）
+    reason: str = ""
+
+
+class MergeItem(BaseModel):
+    """講者合併：同一人被拆成兩個代號。"""
+
+    source: str = ""
+    target: str = ""
+    confidence: str = "低"
+    evidence: list[str] = []
+    reason: str = ""
+
+
+class RoleReply(BaseModel):
+    """ROLE_SCHEMA 的回傳。"""
+
+    speakers: list[RoleItem] = []
+    merges: list[MergeItem] = []
+
+
+class ReassignItem(BaseModel):
+    """講者檢查：建議改講者的片段。"""
+
+    id: str = ""
+    speaker: str = ""
+    confidence: str = "低"
+    reason: str = ""
+
+
+class MixedItem(BaseModel):
+    """講者檢查：可能混了兩個人的片段。"""
+
+    id: str = ""
+    reason: str = ""
+
+
+class CheckReply(BaseModel):
+    """CHECK_SCHEMA 的回傳。"""
+
+    reassign: list[ReassignItem] = []
+    mixed: list[MixedItem] = []
+
+
+R = TypeVar("R", bound=BaseModel)
+
+
+def _parse(model: type[R], data: JsonValue) -> R | None:
+    """把 AI 回傳（或暫存）的 JSON 轉成指定的結構；格式不符時回傳 None。"""
+    try:
+        return model.model_validate(data)
+    except ValidationError:
+        return None
+
+
+def _confidence(value: str) -> str:
+    """信心只接受高／中／低，其他一律當作「低」。"""
+    return value if value in CONFIDENCE else "低"
+
 
 FIX_PROMPT = """你是臺灣政府機關的會議逐字稿校對員。逐字稿由語音辨識產生，請依「會議資訊、前後文、詞庫」找出語音辨識造成的錯字並修正。
 
@@ -250,30 +341,28 @@ def acceptable_fix(original: str, corrected: str) -> str | None:
     return None
 
 
-def _key(*parts: Any) -> str:
+def _key(*parts: object) -> str:
+    """暫存的鍵：把送給 AI 的內容（提示版本、模型、文字）雜湊；內容一樣才沿用。"""
     return hashlib.sha1(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def _load(path: Path | None) -> dict[str, Any]:
-    if path is None or not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+def _load(path: Path | None) -> JsonObject:
+    """讀取暫存（鍵 → AI 回傳的 JSON）；沒有或損毀時回傳空的。"""
+    from meeting_scribe import checkpoint
+
+    return as_object(checkpoint.read_json(path)) if path is not None else {}
 
 
-def _save(path: Path | None, data: dict[str, Any]) -> None:
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+def _save(path: Path | None, data: JsonObject) -> None:
+    """寫入暫存（每批完成就存，中斷後可續跑）。"""
+    from meeting_scribe import checkpoint
+
+    if path is not None:
+        checkpoint.write_json(path, data)
 
 
 def _sid(index: int) -> str:
+    """片段位置（從 0 起算）→ 送給 AI 的片段編號（S0001 起）。"""
     return f"S{index + 1:04d}"
 
 
@@ -292,20 +381,20 @@ def _batches(items: list[tuple[int, str]], max_chars: int) -> list[list[tuple[in
     return out
 
 
-def meeting_context(info: dict[str, Any], speakers: list[str]) -> str:
+def meeting_context(info: MeetingInfo, speakers: list[str]) -> str:
     """送給 AI 的會議資訊。"""
-    lines = [f"會議名稱：{(info.get('title') or '').strip() or '（未填）'}"]
-    for key, label in (("chair", "主席"), ("attendees", "參加人員"), ("location", "地點")):
-        if (info.get(key) or "").strip():
-            lines.append(f"{label}：{info[key].strip()}")
-    if info.get("agenda"):
-        lines.append("議程：" + "；".join(info["agenda"]))
+    lines = [f"會議名稱：{info.title.strip() or '（未填）'}"]
+    for value, label in ((info.chair, "主席"), (info.attendees, "參加人員"), (info.location, "地點")):
+        if value.strip():
+            lines.append(f"{label}：{value.strip()}")
+    if info.agenda:
+        lines.append("議程：" + "；".join(info.agenda))
     lines.append("講者：" + "、".join(speakers))
     return "\n".join(lines)
 
 
 def suggest_fixes(
-    lines: list[tuple[int, str, str, str]], info: dict[str, Any], speakers: list[str],
+    lines: list[tuple[int, str, str, str]], info: MeetingInfo, speakers: list[str],
     entries: list[GlossaryEntry], reference: str, llm: LLMClient | None, max_chars: int = 2500,
     progress: ProgressFn | None = None, checkpoint_file: Path | None = None, result: Suggestions | None = None,
 ) -> Suggestions:
@@ -336,8 +425,9 @@ def suggest_fixes(
             key = _key(PROMPT_VERSION, model, context, reference, [fmt(i) for i in prev[-3:]], [fmt(i) for i in batch])
             log.debug("語意校正第 %d/%d 批：%d 段、%d 字、%s", n, len(batches), len(batch),
                       sum(len(t) for _, t in batch), "沿用暫存" if key in saved else "呼叫 AI")
-            if key in saved:
-                items = saved[key]
+            cached = _parse(FixReply, {"items": saved[key]}) if key in saved else None
+            if cached is not None:
+                items = cached.items
                 result.reused += 1
             else:
                 if progress:
@@ -347,6 +437,9 @@ def suggest_fixes(
                         + "請校對以下片段：\n" + "\n".join(fmt(i) for i in batch))
                 try:
                     data = llm.complete_json(system, user, FIX_SCHEMA, task=TASK)
+                    reply = _parse(FixReply, data)
+                    if reply is None:
+                        raise LLMError("回傳的格式與要求不符")
                 except LLMError as exc:
                     if exc.fatal:
                         raise
@@ -354,24 +447,24 @@ def suggest_fixes(
                     result.notes.append(f"第 {n} 批 AI 回應無法使用，已略過")
                     prev = batch
                     continue
-                items = [i for i in data.get("items", []) if isinstance(i, dict)]
-                saved[key] = items
+                items = reply.items
+                saved[key] = data.get("items", [])
                 _save(checkpoint_file, saved)
                 result.batches += 1
             ids = {_sid(idx): idx for idx, _ in batch}
-            source = dict(batch)
+            sent = dict(batch)  # 片段位置 → 送出的文字
             for item in items:
-                idx = ids.get(str(item.get("id", "")))
-                if idx is None:
+                hit = ids.get(item.id)
+                if hit is None:
                     continue
-                corrected = str(item.get("text", "")).strip()
-                problem = acceptable_fix(source[idx], corrected)
+                corrected = item.text.strip()
+                problem = acceptable_fix(sent[hit], corrected)
                 if problem:
                     if problem != "沒有修改":
                         result.rejected += 1
                         log.info("語意校正建議未通過驗證（%s）", problem)
                     continue
-                ai_text[idx] = (corrected, str(item.get("reason", "")).strip())
+                ai_text[hit] = (corrected, item.reason.strip())
             prev = batch
     for idx, _stamp, _spk, text in lines:
         final = ai_text[idx][0] if idx in ai_text else rule_text[idx]
@@ -390,7 +483,7 @@ def suggest_fixes(
 
 
 def suggest_roles(
-    lines: list[tuple[int, str, str, str]], info: dict[str, Any], speakers: list[str], named: set[str],
+    lines: list[tuple[int, str, str, str]], info: MeetingInfo, speakers: list[str], named: set[str],
     llm: LLMClient, max_chars: int = 40000, checkpoint_file: Path | None = None, result: Suggestions | None = None,
 ) -> Suggestions:
     """講者角色與合併建議。lines 的講者欄是講者代號；named＝使用者已命名的講者（不再建議名稱，但仍可建議合併）。"""
@@ -417,44 +510,40 @@ def suggest_roles(
     model = llm.model_for(TASK)
     saved = _load(checkpoint_file)
     key = _key(PROMPT_VERSION, model, "roles", user)
-    if key in saved:
-        data = saved[key]
+    reply = _parse(RoleReply, saved[key]) if key in saved else None
+    if reply is not None:
         result.reused += 1
     else:
         data = llm.complete_json(ROLE_PROMPT, user, ROLE_SCHEMA, task=TASK)
+        reply = _parse(RoleReply, data)
+        if reply is None:
+            raise LLMError("講者角色的回傳格式與要求不符")
         saved[key] = data
         _save(checkpoint_file, saved)
         result.batches += 1
     result.ai_used = True
     valid_ids = {_sid(i): i for i, *_ in lines}
-    for item in data.get("speakers", []):
-        if not isinstance(item, dict):
-            continue
-        spk, name = str(item.get("speaker", "")).strip(), str(item.get("name", "")).strip()
+    for role in reply.speakers:
+        spk, name = role.speaker.strip(), role.name.strip()
         if spk not in targets or not name or name == spk or "無法判斷" in name:
             continue
-        evidence = [valid_ids[e] for e in item.get("evidence", []) if e in valid_ids][:3]
-        confidence = item.get("confidence") if item.get("confidence") in CONFIDENCE else "低"
-        if not evidence:
-            confidence = "低"
-        result.roles.append(RoleSuggestion(spk, name, str(confidence), evidence, str(item.get("reason", "")).strip()))
+        evidence = [valid_ids[e] for e in role.evidence if e in valid_ids][:3]
+        confidence = _confidence(role.confidence) if evidence else "低"
+        result.roles.append(RoleSuggestion(spk, name, confidence, evidence, role.reason.strip()))
     seen: set[str] = set()
-    for item in data.get("merges", []):
-        if not isinstance(item, dict):
-            continue
-        source, target = str(item.get("source", "")).strip(), str(item.get("target", "")).strip()
+    for merge in reply.merges:
+        source, target = merge.source.strip(), merge.target.strip()
         if source not in speakers or target not in speakers or source == target or source in seen:
             continue
         seen.add(source)
-        evidence = [valid_ids[e] for e in item.get("evidence", []) if e in valid_ids][:3]
-        confidence = item.get("confidence") if item.get("confidence") in CONFIDENCE else "低"
-        result.merges.append(SpeakerMerge(source, target, str(confidence if evidence else "低"), evidence,
-                                          str(item.get("reason", "")).strip()))
+        evidence = [valid_ids[e] for e in merge.evidence if e in valid_ids][:3]
+        confidence = _confidence(merge.confidence) if evidence else "低"
+        result.merges.append(SpeakerMerge(source, target, confidence, evidence, merge.reason.strip()))
     return result
 
 
 def suggest_reassignments(
-    lines: list[tuple[int, str, str, str]], info: dict[str, Any], speakers: list[str], names: dict[str, str],
+    lines: list[tuple[int, str, str, str]], info: MeetingInfo, speakers: list[str], names: dict[str, str],
     llm: LLMClient, max_chars: int = 12000, progress: ProgressFn | None = None,
     checkpoint_file: Path | None = None, result: Suggestions | None = None,
 ) -> Suggestions:
@@ -473,8 +562,8 @@ def suggest_reassignments(
         head = [t for _, t in prev[-5:]]
         body = [t for _, t in window]
         key = _key(PROMPT_VERSION, model, "check", context, head, body)
-        if key in saved:
-            data = saved[key]
+        reply = _parse(CheckReply, saved[key]) if key in saved else None
+        if reply is not None:
             result.reused += 1
         else:
             if progress:
@@ -483,6 +572,9 @@ def suggest_reassignments(
                     + "請檢查的片段：\n" + "\n".join(body))
             try:
                 data = llm.complete_json(CHECK_PROMPT, user, CHECK_SCHEMA, task=TASK)
+                reply = _parse(CheckReply, data)
+                if reply is None:
+                    raise LLMError("講者檢查的回傳格式與要求不符")
             except LLMError as exc:
                 if exc.fatal:
                     raise
@@ -493,23 +585,22 @@ def suggest_reassignments(
             _save(checkpoint_file, saved)
             result.batches += 1
         ids = {_sid(i): i for i, _ in window}
-        for item in data.get("reassign", []):
-            idx = ids.get(str(item.get("id", "")))
-            target = str(item.get("speaker", "")).strip()
+        for move in reply.reassign:
+            idx = ids.get(move.id)
+            target = move.speaker.strip()
             if idx is None or target not in speakers or target == current[idx]:
                 continue
-            confidence = item.get("confidence") if item.get("confidence") in CONFIDENCE else "低"
-            result.reassigns.append(SegmentReassign(idx, current[idx], target, str(confidence),
-                                                    str(item.get("reason", "")).strip()))
-        for item in data.get("mixed", []):
-            idx = ids.get(str(item.get("id", "")))
+            result.reassigns.append(SegmentReassign(idx, current[idx], target, _confidence(move.confidence),
+                                                    move.reason.strip()))
+        for mixed in reply.mixed:
+            idx = ids.get(mixed.id)
             if idx is not None:
-                result.mixed.append(MixedSegment(idx, str(item.get("reason", "")).strip()))
+                result.mixed.append(MixedSegment(idx, mixed.reason.strip()))
         prev = window
     return result
 
 
-def apply_speaker_changes(doc: Any, merges: list[SpeakerMerge], reassigns: list[SegmentReassign]) -> tuple[int, int]:
+def apply_speaker_changes(doc: TranscriptDocument, merges: list[SpeakerMerge], reassigns: list[SegmentReassign]) -> tuple[int, int]:
     """套用勾選的講者檢查建議，回傳（合併的講者數, 改講者的片段數）。
 
     先改片段的講者，再合併講者；片段的講者已經和建議時不同（之後手動改過）時略過。
@@ -530,7 +621,7 @@ def apply_speaker_changes(doc: Any, merges: list[SpeakerMerge], reassigns: list[
     return merged, moved
 
 
-def apply_suggestions(doc: Any, fixes: list[TextFix], roles: list[RoleSuggestion]) -> tuple[int, int]:
+def apply_suggestions(doc: TranscriptDocument, fixes: list[TextFix], roles: list[RoleSuggestion]) -> tuple[int, int]:
     """把使用者勾選的建議套用到文件，回傳（套用的文字校正數, 套用的講者命名數）。
 
     片段文字已經和建議時不同（例如之後又手動修改過）的建議會略過，避免蓋掉使用者的修改。

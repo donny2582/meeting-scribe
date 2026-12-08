@@ -1,4 +1,8 @@
-"""贅字刪除（SPEC 6.4）——只刪不改。
+r"""贅字刪除（SPEC 6.4）——只刪不改。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：benchmark.py、tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_filler.py
 
 1. 規則層：依各語言的贅字清單刪除，並把重複的「對對對」縮成「對」。
    「那個」「就是說」這類也是正常用詞的贅字，只在後面接標點或停頓時才刪（避免把「那個方案」刪成「方案」）。
@@ -16,7 +20,12 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, TypedDict
+
+from meeting_scribe.json_types import JsonObject, as_list, as_object, as_str
+
+if TYPE_CHECKING:
+    from meeting_scribe.llm.base import LLMClient
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +81,7 @@ def is_subsequence(clean: str, source: str) -> bool:
 
 
 # ---- AI 層 ----
-SCHEMA: dict[str, Any] = {
+SCHEMA: JsonObject = {
     "type": "object",
     "properties": {"items": {"type": "array", "items": {
         "type": "object",
@@ -130,6 +139,22 @@ def _batches(items: list[tuple[str, str]], max_chars: int) -> list[list[tuple[st
     return out
 
 
+class FillerSaved(TypedDict):
+    """暫存檔 _work/filler.json 的一項：原文與 AI 結果（None＝AI 沒有回傳這段，用規則層）。"""
+
+    src: str
+    out: str | None
+
+
+def _read_saved(checkpoint_file: Path | None) -> dict[str, FillerSaved]:
+    """讀取刪贅字的暫存；沒有、損毀或格式不符時回傳空的。"""
+    from meeting_scribe import checkpoint
+
+    if checkpoint_file is None:
+        return {}
+    return checkpoint.read_as(checkpoint_file, dict[str, FillerSaved]) or {}
+
+
 def _accept(ai_text: str, source: str) -> bool:
     """AI 結果驗證：只能刪字（子序列），長段落不可一次刪掉大半（避免被當成贅字整段刪除）。"""
     if not is_subsequence(ai_text, source):
@@ -141,7 +166,7 @@ def _accept(ai_text: str, source: str) -> bool:
 def clean_texts(
     texts: list[tuple[str, str]],
     rule: Callable[[str, str], str],
-    llm: Any | None = None,
+    llm: LLMClient | None = None,
     max_chars: int = 3000,
     progress: ProgressFn | None = None,
     checkpoint_file: Path | None = None,
@@ -151,6 +176,7 @@ def clean_texts(
     有 llm 時：規則層結果作為備案，AI 層結果通過驗證才採用；每批存檔，可續跑。
     AI 發生無法重試的錯誤（金鑰、額度）時停止呼叫 AI，其餘段落使用規則層結果。
     """
+    from meeting_scribe import checkpoint
     from meeting_scribe.llm.base import LLMError
 
     report = CleanReport(segments=len(texts))
@@ -161,17 +187,12 @@ def clean_texts(
         return _finish(result, report)
 
     report.ai_used = True
-    saved: dict[str, dict[str, str]] = {}
-    if checkpoint_file and checkpoint_file.exists():
-        try:
-            saved = json.loads(checkpoint_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            saved = {}
+    saved = _read_saved(checkpoint_file)
     batches = _batches([(sid, text) for sid, text in texts if strip_punct(text)], max_chars)
     for n, batch in enumerate(batches, start=1):
-        if all(saved.get(sid, {}).get("src") == text for sid, text in batch):
+        if all(sid in saved and saved[sid]["src"] == text for sid, text in batch):
             for sid, text in batch:
-                out = saved[sid].get("out")  # None＝AI 沒有回傳這段 → 用規則層
+                out = saved[sid]["out"]  # None＝AI 沒有回傳這段 → 用規則層
                 result[sid] = out if out is not None and _accept(out, text) else rule_out[sid]
             report.reused_batches += 1
             continue
@@ -188,8 +209,11 @@ def clean_texts(
                 break
             log.warning("刪除贅字第 %d 批失敗，使用規則層：%s", n, exc)
             continue
-        got = {str(i.get("id")): str(i.get("text", "")).strip() for i in data.get("items", [])
-               if isinstance(i, dict)}
+        got: dict[str, str] = {}  # 逐項寬鬆讀取：格式不對的項目當作沒回傳
+        for item in as_list(data.get("items")):
+            obj = as_object(item)
+            if "id" in obj:
+                got[as_str(obj["id"])] = as_str(obj.get("text")).strip()
         for sid, text in batch:
             out = got.get(sid)
             if out is not None and _accept(out, text):
@@ -199,10 +223,7 @@ def clean_texts(
             saved[sid] = {"src": text, "out": out}  # 沒回傳的也記下，這一批下次直接沿用，不重複計費
         report.ai_batches += 1
         if checkpoint_file:
-            checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = checkpoint_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(checkpoint_file)
+            checkpoint.write_json(checkpoint_file, saved)
     return _finish(result, report)
 
 

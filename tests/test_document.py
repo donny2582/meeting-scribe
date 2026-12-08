@@ -1,4 +1,10 @@
-"""逐字稿匯入、文件存讀、民國日期、逐字稿 .docx。"""
+r"""逐字稿匯入、文件存讀、民國日期、逐字稿 .docx。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_document.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_document.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 from datetime import date, datetime, time
 from pathlib import Path

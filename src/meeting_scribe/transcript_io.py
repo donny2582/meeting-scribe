@@ -1,4 +1,8 @@
-"""逐字稿文件：從轉錄結果建立、從既有逐字稿檔匯入、儲存與讀取（「產出文件」分頁使用）。
+r"""逐字稿文件：從轉錄結果建立、從既有逐字稿檔匯入、儲存與讀取（「產出文件」分頁使用）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：diagnostics.py、gui/document_page.py、gui/main_window.py、postprocess/ai_review.py 等 10 個檔案
+    測試：很多測試檔都會用到（10 個），請執行全部測試：.\.venv\Scripts\python.exe -m pytest
 
 可匯入的格式：
 - 本程式的 ``stt_raw.json``（轉錄結果）或 ``document.json``（已存的文件）

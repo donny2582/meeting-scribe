@@ -1,4 +1,8 @@
-"""「產出文件」分頁：修正逐字稿文字、填寫會議資訊、選擇產出項目、產出文件。
+r"""「產出文件」分頁：修正逐字稿文字、填寫會議資訊、選擇產出項目、產出文件。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/main_window.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_ai_review.py
 
 逐字稿來源：
 - 「轉錄」分頁轉錄完成時自動帶入並切換到本分頁；
@@ -43,7 +47,9 @@ from PySide6.QtWidgets import (
 )
 
 from meeting_scribe.config import jobs_dir, output_dir
+from meeting_scribe.config_types import AppConfig
 from meeting_scribe.gui.widgets import OK_COLOR, WARN_COLOR, RunPanel, hint, open_path, primary_button
+from meeting_scribe.postprocess.lang_detect import LanguageRegistry
 from meeting_scribe.render.roc_date import format_roc_date, format_roc_time, parse_hhmm, round_to_minutes
 from meeting_scribe.transcript_io import (
     DOCUMENT_FILE,
@@ -69,13 +75,24 @@ TYPE_HINTS = {
 class DocumentHost(Protocol):
     """主視窗提供給本分頁的功能。"""
 
-    cfg: dict[str, Any]
+    cfg: AppConfig
+    registry: LanguageRegistry
 
     def remember_meeting_fields(self, location: str, chair: str, recorder: str) -> None:
         """記住最近的地點、主席、紀錄。"""
 
     def statusBar(self) -> Any:
         """狀態列。"""
+
+
+def _to_date(value: QDate) -> date:
+    """Qt 的日期 → Python 的 date（QDate.toPython 的型別標示是 object，所以自己轉）。"""
+    return date(value.year(), value.month(), value.day())
+
+
+def _to_time(value: QTime) -> time:
+    """Qt 的時間 → Python 的 time（只取時、分）。"""
+    return time(value.hour(), value.minute())
 
 
 def _hms(sec: float) -> str:
@@ -130,8 +147,9 @@ class DocumentPage(QWidget):
                          "<span style='background:#fff9c4'>　校正檔找不到對應或沒有講者　</span>（只在畫面上提示，不會出現在 Word 檔）"))
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["時間碼", "講者", "內容", "還原講者"])
-        self.table.horizontalHeaderItem(3).setToolTip(
-            "AI 校正後可以使用：勾選＝這一列的講者回到逐字稿草稿的講者；取消勾選＝回到 AI 校正後的講者")
+        restore_header = self.table.horizontalHeaderItem(3)
+        if restore_header is not None:
+            restore_header.setToolTip("AI 校正後可以使用：勾選＝這一列的講者回到逐字稿草稿的講者；取消勾選＝回到 AI 校正後的講者")
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -171,7 +189,8 @@ class DocumentPage(QWidget):
         tools.addWidget(self.restore_button)
         tools.addWidget(self.draft_folder_button)
         tools.addStretch(1)
-        sc = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self.transcript_box, activated=self.undo)
+        sc = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self.transcript_box)
+        sc.activated.connect(self.undo)
         sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._update_history_buttons()
         tools.addWidget(self.count_label)
@@ -338,13 +357,13 @@ class DocumentPage(QWidget):
         self.start.timeChanged.connect(self._update_labels)
         self.end.timeChanged.connect(self._update_labels)
         self.type_group.buttonToggled.connect(lambda *_: self._update_labels())
-        for w in (self.title, self.agenda):
-            w.textChanged.connect(self._mark_dirty)
+        for text_box in (self.title, self.agenda):
+            text_box.textChanged.connect(self._mark_dirty)
         self.title.textChanged.connect(self._update_labels)  # 輸出資料夾名稱跟著會議名稱變
-        for w in (self.recorder, self.attendees):
-            w.textChanged.connect(self._mark_dirty)
-        for w in (self.location, self.chair):
-            w.currentTextChanged.connect(self._mark_dirty)
+        for line_edit in (self.recorder, self.attendees):
+            line_edit.textChanged.connect(self._mark_dirty)
+        for combo in (self.location, self.chair):
+            combo.currentTextChanged.connect(self._mark_dirty)
         self.date.dateChanged.connect(self._mark_dirty)
         self.start.timeChanged.connect(self._mark_dirty)
         self.end.timeChanged.connect(self._mark_dirty)
@@ -384,10 +403,9 @@ class DocumentPage(QWidget):
         return self._dirty
 
     def _update_labels(self, *_: Any) -> None:
-        d = self.date.date().toPython()
-        self.date_label.setText(format_roc_date(d))
-        self.start_label.setText(format_roc_time(self.start.time().toPython()))
-        self.end_label.setText(f"散會({format_roc_time(self.end.time().toPython())})")
+        self.date_label.setText(format_roc_date(_to_date(self.date.date())))
+        self.start_label.setText(format_roc_time(_to_time(self.start.time())))
+        self.end_label.setText(f"散會({format_roc_time(_to_time(self.end.time()))})")
         code = self.meeting_type()
         self.type_hint.setText(TYPE_HINTS.get(code, ""))
         if self.doc is not None:
@@ -397,7 +415,7 @@ class DocumentPage(QWidget):
         """這場會議的輸出資料夾：輸出資料夾\\{民國年月日}_{會議名稱}（依目前畫面上的名稱與日期）。"""
         from meeting_scribe import tasks
 
-        info = MeetingInfo(title=self.title.toPlainText(), date=self.date.date().toPython().isoformat())
+        info = MeetingInfo(title=self.title.toPlainText(), date=_to_date(self.date.date()).isoformat())
         return tasks.meeting_folder(output_dir(self.host.cfg), info)
 
     def meeting_type(self) -> str:
@@ -881,7 +899,7 @@ class DocumentPage(QWidget):
         """把畫面上的會議資訊整理成 MeetingInfo。"""
         return MeetingInfo(
             title=self.title.toPlainText().strip(),
-            date=self.date.date().toPython().isoformat(),
+            date=_to_date(self.date.date()).isoformat(),
             start_time=self.start.time().toString("HH:mm"),
             end_time=self.end.time().toString("HH:mm"),
             location=self.location.currentText().strip(),

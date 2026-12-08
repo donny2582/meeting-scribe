@@ -1,4 +1,10 @@
-"""引擎評估：標準答案選填（沒有時快速比較），有校正後的草稿時自動使用。"""
+r"""引擎評估：標準答案選填（沒有時快速比較），有校正後的草稿時自動使用。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_benchmark_flow.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_benchmark_flow.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 from pathlib import Path

@@ -1,4 +1,10 @@
-"""語言判定：中、英、日、韓、混合（SPEC 6.3）。"""
+r"""語言判定：中、英、日、韓、混合（SPEC 6.3）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_lang_detect.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_lang_detect.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import pytest
 

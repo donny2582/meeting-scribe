@@ -1,4 +1,8 @@
-"""模型清單（assets/model_catalog.toml）與使用者新增的模型。
+r"""模型清單（assets/model_catalog.toml）與使用者新增的模型。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/settings.py、selftest.py、usage.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_models_catalog.py
 
 下拉選單的選項＝內建清單＋使用者按「＋」新增、存在使用者設定檔 ``[models.custom.<類別>]`` 的模型。
 """
@@ -8,9 +12,13 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from meeting_scribe.config import assets_dir
+from meeting_scribe.config_types import AppConfig
+
+if TYPE_CHECKING:  # 只給型別檢查用，執行時在函式裡才載入（加快啟動）
+    import httpx
 
 #: 文字整理處理的工作代碼
 TASKS = ("localize", "filler", "translate", "summary")
@@ -37,16 +45,62 @@ class TaskInfo:
     recommend: dict[str, str]
 
 
+class CatalogModel(TypedDict, total=False):
+    """model_catalog.toml 的 ``[[anthropic]]``、``[[openai]]``… 一項模型。"""
+
+    id: str
+    label: str
+    note: str
+    price_in: float  # 美元／百萬 tokens（輸入）
+    price_out: float  # 美元／百萬 tokens（輸出）
+
+
+class CatalogTask(TypedDict, total=False):
+    """model_catalog.toml 的 ``[tasks.<工作代碼>]``。"""
+
+    order: int
+    label: str
+    reason: str
+    cost: str
+    recommend: dict[str, str]  # 服務 → 建議模型
+
+
+class ModelCatalog(TypedDict, total=False):
+    """整份 model_catalog.toml。"""
+
+    anthropic: list[CatalogModel]
+    openai: list[CatalogModel]
+    openai_stt: list[CatalogModel]
+    soniox: list[CatalogModel]
+    tasks: dict[str, CatalogTask]
+
+
 @lru_cache(maxsize=1)
-def _catalog() -> dict[str, Any]:
+def _catalog() -> ModelCatalog:
+    """讀取 model_catalog.toml（只讀一次）。"""
     with open(assets_dir() / "model_catalog.toml", "rb") as f:
-        return tomllib.load(f)
+        return cast(ModelCatalog, tomllib.load(f))
+
+
+def _models_of(kind: str) -> list[CatalogModel]:
+    """某一類別（anthropic、openai、openai_stt、soniox）的內建模型。"""
+    catalog = _catalog()
+    match kind:
+        case "anthropic":
+            return catalog.get("anthropic", [])
+        case "openai":
+            return catalog.get("openai", [])
+        case "openai_stt":
+            return catalog.get("openai_stt", [])
+        case "soniox":
+            return catalog.get("soniox", [])
+    return []
 
 
 def token_price(model_id: str) -> tuple[float, float] | None:
     """模型的 token 單價（美元／百萬 tokens：輸入, 輸出）；清單裡沒有的模型回傳 None（費用未知）。"""
     for kind in ("anthropic", "openai"):
-        for m in _catalog().get(kind, []):
+        for m in _models_of(kind):
             if m.get("id") == model_id and "price_in" in m and "price_out" in m:
                 return float(m["price_in"]), float(m["price_out"])
     return None
@@ -54,10 +108,10 @@ def token_price(model_id: str) -> tuple[float, float] | None:
 
 def builtin_options(kind: str) -> list[ModelOption]:
     """內建選項（kind：anthropic、openai、openai_stt、soniox）。"""
-    return [ModelOption(m["id"], m.get("label", m["id"]), m.get("note", "")) for m in _catalog().get(kind, [])]
+    return [ModelOption(m["id"], m.get("label", m["id"]), m.get("note", "")) for m in _models_of(kind) if "id" in m]
 
 
-def options(kind: str, cfg: dict[str, Any]) -> list[ModelOption]:
+def options(kind: str, cfg: AppConfig) -> list[ModelOption]:
     """內建選項＋從服務取得的模型＋使用者新增的模型（不重複）。"""
     result = builtin_options(kind)
     known = {o.id for o in result}
@@ -89,7 +143,7 @@ class FetchError(Exception):
     """無法從服務取得模型清單。"""
 
 
-def fetch_models(kind: str, key: str, cfg: dict[str, Any]) -> list[ModelOption]:
+def fetch_models(kind: str, key: str, cfg: AppConfig) -> list[ModelOption]:
     """用官方「列出模型」API 取得目前可用的模型（比抓網頁穩定，廠商改版網頁也不受影響）。"""
     import httpx
 
@@ -125,7 +179,8 @@ def fetch_models(kind: str, key: str, cfg: dict[str, Any]) -> list[ModelOption]:
     raise FetchError(f"「{kind}」不支援更新模型清單")
 
 
-def _check(resp: Any, what: str) -> None:
+def _check(resp: httpx.Response, what: str) -> None:
+    """HTTP 錯誤轉成看得懂的 FetchError。"""
     if resp.status_code in (401, 403):
         raise FetchError(f"{what} 金鑰無效或沒有權限")
     if resp.status_code >= 400:

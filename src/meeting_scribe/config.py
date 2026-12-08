@@ -1,7 +1,11 @@
-"""設定讀寫與 API 金鑰保存。
+r"""設定讀寫與 API 金鑰保存。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：audio/preprocess.py、checkpoint.py、cli.py、diagnostics.py 等 24 個檔案
+    測試：很多測試檔都會用到（20 個），請執行全部測試：.\.venv\Scripts\python.exe -m pytest
 
 - 出廠值：``assets/default_config.toml``
-- 使用者設定：``%APPDATA%\\MeetingScribe\\config.toml``（只需寫入要覆寫的項目）
+- 使用者設定：``%APPDATA%\MeetingScribe\config.toml``（只需寫入要覆寫的項目）
 - API 金鑰：Windows 認證管理員（keyring）；開發時可用環境變數 ``MEETINGSCRIBE_<名稱大寫>`` 覆寫。
 """
 
@@ -12,8 +16,14 @@ import os
 import shutil
 import sys
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import cast
+
+from meeting_scribe.config_types import AppConfig, SttEngineCommon
+
+#: 剛從 TOML 讀出、還沒套上型別的資料
+TomlTable = dict[str, object]
 
 APP_NAME = "MeetingScribe"
 KEYRING_SERVICE = "MeetingScribe"
@@ -75,7 +85,7 @@ def documents_dir() -> Path:
     return Path.home() / "Documents"
 
 
-def output_dir(cfg: dict[str, Any]) -> Path:
+def output_dir(cfg: AppConfig) -> Path:
     """輸出資料夾：設定值，空白時為「文件\\MeetingScribe\\輸出」。"""
     configured = (cfg.get("general", {}).get("output_dir") or "").strip()
     return Path(configured) if configured else documents_dir() / APP_NAME / "輸出"
@@ -105,26 +115,46 @@ def user_glossary_dir() -> Path:
     return path
 
 
-def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+def _deep_merge(base: Mapping[str, object], override: Mapping[str, object]) -> TomlTable:
     """把 override 遞迴合併到 base 的複本。"""
-    result = copy.deepcopy(base)
+    result = dict(copy.deepcopy(base))
     for key, value in override.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _deep_merge(result[key], value)
+        current = result.get(key)
+        if isinstance(value, dict) and isinstance(current, dict):
+            result[key] = _deep_merge(current, value)
         else:
             result[key] = copy.deepcopy(value)
     return result
 
 
-def load_config(user_path: Path | None = None) -> dict[str, Any]:
-    """讀取出廠值並合併使用者設定。"""
+def load_config(user_path: Path | None = None) -> AppConfig:
+    """讀取出廠值並合併使用者設定。
+
+    TOML 讀出來時還沒有型別；這裡用 cast 告訴型別檢查「它符合 AppConfig 的結構」。
+    （轉 Rust 時由 serde 在讀檔時真正檢查結構。）
+    """
     with open(assets_dir() / "default_config.toml", "rb") as f:
-        cfg = tomllib.load(f)
+        cfg: TomlTable = tomllib.load(f)
     path = user_path or user_config_path()
     if path.exists():
         with open(path, "rb") as f:
             cfg = _deep_merge(cfg, tomllib.load(f))
-    return cfg
+    return cast(AppConfig, cfg)
+
+
+def engine_config(cfg: AppConfig, engine: str) -> SttEngineCommon:
+    """依引擎名稱取出 ``[stt.<引擎>]`` 區段（TypedDict 的鍵必須是固定字串，所以用 match 逐一列出）。"""
+    stt = cfg.get("stt", {})
+    match engine:
+        case "azure":
+            return stt.get("azure", {})
+        case "openai":
+            return stt.get("openai", {})
+        case "soniox":
+            return stt.get("soniox", {})
+        case "local":
+            return stt.get("local", {})
+    return {}
 
 
 def init_user_config() -> Path:
@@ -136,12 +166,12 @@ def init_user_config() -> Path:
     return path
 
 
-def save_user_overrides(updates: dict[str, Any], user_path: Path | None = None) -> Path:
+def save_user_overrides(updates: AppConfig, user_path: Path | None = None) -> Path:
     """把 updates 合併寫入使用者設定檔（只寫入要覆寫的項目）。"""
     import tomli_w
 
     path = user_path or user_config_path()
-    current: dict[str, Any] = {}
+    current: TomlTable = {}
     if path.exists():
         with open(path, "rb") as f:
             current = tomllib.load(f)

@@ -1,4 +1,8 @@
-"""Soniox 非同步（檔案）語音轉文字引擎。
+r"""Soniox 非同步（檔案）語音轉文字引擎。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：stt/__init__.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_review_fixes.py tests\test_soniox.py
 
 流程（REST，``https://api.soniox.com/v1``，``Authorization: Bearer``）：
 1. ``POST /files`` 上傳音訊（multipart 欄位 ``file``）→ file_id
@@ -18,13 +22,16 @@ import logging
 import re
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import httpx
+from pydantic import BaseModel, TypeAdapter
 
 from meeting_scribe.audio.preprocess import probe_duration
 from meeting_scribe.config import get_secret
+from meeting_scribe.config_types import SonioxConfig, SttConfig
+from meeting_scribe.json_types import JsonObject, JsonValue, as_object
 from meeting_scribe.models import RawSegment, SttResult
 from meeting_scribe.postprocess.zh_tw import CONVERSION, to_zh_tw
 from meeting_scribe.stt.base import (
@@ -49,46 +56,74 @@ class _JobGone(SttError):
     """Soniox 伺服器上已經沒有這個轉錄工作（HTTP 404，例如超過保存期限被刪除），需要重新送出。"""
 
 
+class SonioxToken(BaseModel):
+    """Soniox 逐字結果的一個 token（只列出用到的欄位，其他欄位忽略）。"""
+
+    text: str = ""
+    start_ms: float
+    end_ms: float
+    speaker: str | int | None = None
+    language: str | None = None
+    confidence: float | None = None
+    is_audio_event: bool | None = None
+    translation_status: str | None = None
+
+    def speaker_code(self) -> str:
+        """講者代號；沒有時當作 "0"。"""
+        return str(self.speaker or "0")
+
+
+class SonioxJob(BaseModel):
+    """已送出的 Soniox 工作（``soniox_job_*.json``），下次執行時先查它是否已完成。"""
+
+    file_id: str | None = None
+    transcription_id: str
+
+
+_TOKENS = TypeAdapter(list[SonioxToken])
+
+
 def tokens_to_segments(
-    tokens: list[dict[str, Any]], max_gap_sec: float = 1.0, soft_max_sec: float = 15.0
+    tokens: Sequence[JsonValue], max_gap_sec: float = 1.0, soft_max_sec: float = 15.0
 ) -> list[RawSegment]:
     """把 Soniox 的逐字 token 組成片段。
 
+    tokens 是 API 回應的原始 JSON，先檢查成 SonioxToken（相當於 Rust 的 serde 反序列化）。
     換講者、換語言、停頓超過 max_gap_sec 時分段；片段超過 soft_max_sec 後遇到句尾標點也分段。
     token 文字直接串接（英文單字開頭的 token 本身帶空白）。
     """
     segments: list[RawSegment] = []
-    cur: list[dict[str, Any]] = []
+    cur: list[SonioxToken] = []
 
     def flush() -> None:
+        """把目前累積的 token 組成一個片段。"""
         if not cur:
             return
-        text = "".join(t.get("text", "") for t in cur).strip()
+        text = "".join(t.text for t in cur).strip()
         if text:
-            langs = [t.get("language") for t in cur if t.get("language")]
-            confs = [float(t["confidence"]) for t in cur if t.get("confidence") is not None]
+            langs = [t.language for t in cur if t.language]
+            confs = [t.confidence for t in cur if t.confidence is not None]
             segments.append(RawSegment(
-                start=round(cur[0]["start_ms"] / 1000, 2),
-                end=round(cur[-1]["end_ms"] / 1000, 2),
-                speaker=str(cur[0].get("speaker") or "0"),
+                start=round(cur[0].start_ms / 1000, 2),
+                end=round(cur[-1].end_ms / 1000, 2),
+                speaker=cur[0].speaker_code(),
                 text=text,
                 confidence=round(sum(confs) / len(confs), 3) if confs else None,
                 lang=max(set(langs), key=langs.count) if langs else None,
             ))
         cur.clear()
 
-    for tok in tokens:
-        if tok.get("is_audio_event") or tok.get("translation_status") == "translation":
+    for tok in _TOKENS.validate_python(list(tokens)):
+        if tok.is_audio_event or tok.translation_status == "translation":
             continue
         if cur:
             prev = cur[-1]
-            seg_start = cur[0]["start_ms"] / 1000
-            new_speaker = (tok.get("speaker") or "0") != (prev.get("speaker") or "0")
-            new_lang = bool(tok.get("language") and prev.get("language")
-                            and tok["language"] != prev["language"])
-            gap = (tok["start_ms"] - prev["end_ms"]) / 1000 > max_gap_sec
-            long_sentence = (prev["end_ms"] / 1000 - seg_start) >= soft_max_sec and bool(
-                _SENTENCE_END.search(prev.get("text", "")))
+            seg_start = cur[0].start_ms / 1000
+            new_speaker = tok.speaker_code() != prev.speaker_code()
+            new_lang = bool(tok.language and prev.language and tok.language != prev.language)
+            gap = (tok.start_ms - prev.end_ms) / 1000 > max_gap_sec
+            long_sentence = (prev.end_ms / 1000 - seg_start) >= soft_max_sec and bool(
+                _SENTENCE_END.search(prev.text))
             if new_speaker or new_lang or gap or long_sentence:
                 flush()
         cur.append(tok)
@@ -110,24 +145,36 @@ def convert_chinese_segments(segments: list[RawSegment]) -> list[RawSegment]:
     return out
 
 
-class SonioxSttEngine(SttEngine):
+class SonioxSttEngine(SttEngine[SonioxConfig]):
     """Soniox 非同步轉錄（語者辨識、語言辨識、context 詞彙）。"""
 
     name = "soniox"
     display_name = "Soniox 語音轉文字"
+    _job_dir: Path | None = None  # 存放 soniox_job_*.json 的資料夾（transcribe 時設定）
+
+    def _section(self, stt: SttConfig) -> SonioxConfig:
+        """``[stt.soniox]``。"""
+        return stt.get("soniox", {})
 
     def version(self) -> str:
+        """引擎名稱與模型。"""
         return f"Soniox {self.engine_cfg.get('model', '')}"
 
     # ---- HTTP ----
     def _base(self) -> str:
+        """API 網址（``[stt.soniox] base_url``）。"""
         return str(self.engine_cfg.get("base_url", "https://api.soniox.com/v1")).rstrip("/")
 
     def _request(self, method: str, path: str, key: str, what: str, upload: Path | None = None,
-                 **kwargs: Any) -> httpx.Response:
-        timeout = float(self.cfg.get("stt", {}).get("http_timeout_sec", 3600))
+                 json: JsonObject | None = None) -> httpx.Response:
+        """送出一個 HTTP 請求（網路錯誤自動重試），並把常見錯誤轉成中文訊息。
+
+        upload：要上傳的檔案（multipart）；json：要送出的 JSON 內容。
+        """
+        timeout = self._http_timeout()
 
         def send() -> httpx.Response:
+            """送出一次（每次重試都重新呼叫）。"""
             if upload is not None:  # 每次重試都重新開檔
                 with open(upload, "rb") as fh:
                     return httpx.request(method, f"{self._base()}{path}",
@@ -135,21 +182,28 @@ class SonioxSttEngine(SttEngine):
                                          files={"file": (upload.name, fh, "application/octet-stream")},
                                          timeout=httpx.Timeout(timeout, connect=30.0))
             return httpx.request(method, f"{self._base()}{path}", headers={"Authorization": f"Bearer {key}"},
-                                 timeout=httpx.Timeout(60.0, connect=30.0), **kwargs)
+                                 timeout=httpx.Timeout(60.0, connect=30.0), json=json)
 
-        resp = request_with_retry(send, int(self.cfg.get("stt", {}).get("retries", 3)), what=f"Soniox {what}")
+        resp = request_with_retry(send, self._retries(), what=f"Soniox {what}")
         if resp.status_code == 402:
             raise SttError("Soniox 帳戶餘額不足（HTTP 402），請到 console.soniox.com 儲值")
         raise_for_status(resp, f"Soniox {what}")
         return resp
 
-    def _upload(self, path: Path, key: str) -> str:
-        resp = self._request("POST", "/files", key, "上傳", upload=path)
-        return str(resp.json()["id"])
+    def _json(self, method: str, path: str, key: str, what: str, upload: Path | None = None,
+              json: JsonObject | None = None) -> JsonObject:
+        """送出請求並取回 JSON 物件。"""
+        data: JsonValue = self._request(method, path, key, what, upload, json).json()
+        return as_object(data)
 
-    def _payload(self, file_id: str, locales: list[str], phrases: list[str]) -> dict[str, Any]:
-        hints = list(dict.fromkeys(loc.split("-")[0].lower() for loc in locales))
-        payload: dict[str, Any] = {
+    def _upload(self, path: Path, key: str) -> str:
+        """上傳音訊，回傳 file_id。"""
+        return str(self._json("POST", "/files", key, "上傳", upload=path)["id"])
+
+    def _payload(self, file_id: str, locales: list[str], phrases: list[str]) -> JsonObject:
+        """建立轉錄的請求內容（模型、語言提示、語者與語言辨識、context 詞彙）。"""
+        hints: list[JsonValue] = list(dict.fromkeys(loc.split("-")[0].lower() for loc in locales))
+        payload: JsonObject = {
             "model": self.engine_cfg.get("model"),
             "file_id": file_id,
             "language_hints": hints,
@@ -158,13 +212,15 @@ class SonioxSttEngine(SttEngine):
         }
         if self.engine_cfg.get("language_hints_strict"):
             payload["language_hints_strict"] = True
-        context: dict[str, Any] = {}
+        context: JsonObject = {}
         general = self.engine_cfg.get("context_general") or []
         if general:
-            context["general"] = [{"key": g.get("key", ""), "value": g.get("value", "")} for g in general]
+            items: list[JsonValue] = [{"key": g.get("key", ""), "value": g.get("value", "")} for g in general]
+            context["general"] = items
         if phrases:
             max_chars = int(self.engine_cfg.get("context_max_chars", 8000))
-            terms, used = [], 0
+            terms: list[JsonValue] = []
+            used = 0
             for p in phrases:
                 if used + len(p) + 1 > max_chars:
                     break
@@ -176,17 +232,18 @@ class SonioxSttEngine(SttEngine):
         return payload
 
     def _wait(self, tid: str, key: str, report: ProgressCallback) -> None:
+        """輪詢轉錄狀態直到完成；伺服器回報失敗丟出 _JobFailed，工作已不存在丟出 _JobGone。"""
         interval = float(self.engine_cfg.get("poll_interval_sec", 3))
         deadline = time.monotonic() + float(self.engine_cfg.get("max_wait_sec", 7200))
         labels = {"queued": "排隊中", "processing": "辨識中"}
         while True:
             try:
-                data = self._request("GET", f"/transcriptions/{tid}", key, "查詢狀態").json()
+                data = self._json("GET", f"/transcriptions/{tid}", key, "查詢狀態")
             except SttError as exc:
                 if "HTTP 404" in str(exc):
                     raise _JobGone(str(exc)) from exc
                 raise  # 網路中斷、逾時等：工作可能還在伺服器上，保留工作紀錄，下次再取回
-            status = data.get("status")
+            status = str(data.get("status") or "")
             if status == "completed":
                 return
             if status == "error":
@@ -206,7 +263,7 @@ class SonioxSttEngine(SttEngine):
 
     # ---- 介面 ----
     def _transcribe_file(self, path: Path, key: str, locales: list[str], phrases: list[str],
-                         report: ProgressCallback) -> tuple[list[RawSegment], dict]:
+                         report: ProgressCallback) -> tuple[list[RawSegment], JsonObject]:
         """上傳 → 建立轉錄 → 等候 → 取回。
 
         送出後立刻把工作編號存到 ``soniox_job_*.json``：如果之後網路中斷、取消或程式關閉，
@@ -217,15 +274,14 @@ class SonioxSttEngine(SttEngine):
 
         if not self.engine_cfg.get("model"):
             raise SttError("尚未設定 Soniox 模型名稱：請在「API 金鑰」分頁選擇")
-        job_dir = getattr(self, "_job_dir", None)
-        job_file = job_dir / f"soniox_job_{path.stem}.json" if job_dir else None
-        job = checkpoint.read_json(job_file) if job_file else None
+        job_file = self._job_dir / f"soniox_job_{path.stem}.json" if self._job_dir else None
+        job = checkpoint.read_as(job_file, SonioxJob) if job_file else None
         file_id: str | None = None
         tid: str | None = None
         done = False
         try:
-            if job and job.get("transcription_id"):
-                tid, file_id = str(job["transcription_id"]), job.get("file_id")
+            if job and job.transcription_id:
+                tid, file_id = job.transcription_id, job.file_id
                 report(5, "找到先前送出的 Soniox 工作，確認是否已完成（不重新上傳）…")
                 try:
                     self._wait(tid, key, report)
@@ -237,13 +293,13 @@ class SonioxSttEngine(SttEngine):
             if tid is None:
                 report(5, "上傳音訊到 Soniox…")
                 file_id = self._upload(path, key)
-                resp = self._request("POST", "/transcriptions", key, "建立轉錄",
+                created = self._json("POST", "/transcriptions", key, "建立轉錄",
                                      json=self._payload(file_id, locales, phrases))
-                tid = str(resp.json()["id"])
+                tid = str(created["id"])
                 if job_file:
-                    checkpoint.write_json(job_file, {"file_id": file_id, "transcription_id": tid})
+                    checkpoint.write_json(job_file, SonioxJob(file_id=file_id, transcription_id=tid))
                 self._wait(tid, key, report)
-            data = self._request("GET", f"/transcriptions/{tid}/transcript", key, "取得結果").json()
+            data = self._json("GET", f"/transcriptions/{tid}/transcript", key, "取得結果")
             done = True
         except _JobFailed:
             done = True  # 伺服器端失敗，無法續跑：清除後重新送出
@@ -255,10 +311,12 @@ class SonioxSttEngine(SttEngine):
                     self._cleanup(key, tid, file_id)
                 if job_file:
                     job_file.unlink(missing_ok=True)
-        segs = tokens_to_segments(data.get("tokens", []), float(self.engine_cfg.get("segment_gap_sec", 1.0)))
+        tokens = data.get("tokens")
+        token_list = tokens if isinstance(tokens, list) else []
+        segs = tokens_to_segments(token_list, float(self.engine_cfg.get("segment_gap_sec", 1.0)))
         if self.engine_cfg.get("convert_zh_tw", True):
             segs = convert_chinese_segments(segs)
-        return segs, {"id": data.get("id"), "tokens": data.get("tokens", [])}
+        return segs, {"id": data.get("id"), "tokens": token_list}
 
     def transcribe(
         self,

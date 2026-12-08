@@ -1,4 +1,10 @@
-"""程式碼檢查發現的問題（重現測試）：引擎評估共用暫存、AI 整理快取條件、Soniox 續跑、未記錄的用量、刪贅字續跑。"""
+r"""程式碼檢查發現的問題（重現測試）：引擎評估共用暫存、AI 整理快取條件、Soniox 續跑、未記錄的用量、刪贅字續跑。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_review_fixes.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_review_fixes.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import json
 from pathlib import Path
@@ -56,27 +62,28 @@ class _FakeLLM(LLMClient):
 
 def test_summary_cache_ignores_fields_ai_does_not_see(tmp_path: Path) -> None:
     from meeting_scribe.summarize.summarizer import make_line, summarize
+    from meeting_scribe.transcript_io import MeetingInfo
 
     lines = [make_line("S0001", 0, "講者1", "毒駕修法今年底完成。")]
-    info = {"title": "研商會", "meeting_type": "topic", "chair": "", "agenda": [], "location": "1609 會議室",
-            "want_mindmap": False, "end_time": "16:00"}
+    info = MeetingInfo(title="研商會", meeting_type="topic", location="1609 會議室", want_mindmap=False, end_time="16:00")
     llm = _FakeLLM()
     summarize(lines, info, ["講者1"], llm, load_config(), "", None, tmp_path)
-    changed = dict(info, location="大禮堂", want_mindmap=True, end_time="16:30", recorder="王小明")
+    changed = info.model_copy(update={"location": "大禮堂", "want_mindmap": True, "end_time": "16:30", "recorder": "王小明"})
     summarize(lines, changed, ["講者1"], llm, load_config(), "", None, tmp_path)
     assert llm.calls == 1  # 改地點、勾心智圖、改散會時間 → 沿用，不重複計費
-    summarize(lines, dict(info, title="另一場會議"), ["講者1"], llm, load_config(), "", None, tmp_path)
+    summarize(lines, info.model_copy(update={"title": "另一場會議"}), ["講者1"], llm, load_config(), "", None, tmp_path)
     assert llm.calls == 2  # 會議名稱會送給 AI → 重新整理
 
 
 def test_summary_cache_from_previous_version_still_reused(tmp_path: Path) -> None:
     """舊版程式存的結果（快取條件包含全部會議資訊）仍可沿用，不會因為改版重新計費。"""
     from meeting_scribe.summarize import summarizer
+    from meeting_scribe.transcript_io import MeetingInfo
 
     lines = [summarizer.make_line("S0001", 0, "講者1", "毒駕修法今年底完成。")]
-    info = {"title": "研商會", "meeting_type": "topic", "location": "1609"}
+    info = MeetingInfo(title="研商會", meeting_type="topic", location="1609")
     llm = _FakeLLM()
-    old_key = summarizer._key([summarizer.PROMPT_VERSION, "fake-sonnet", "topic", info, ["講者1"], ""],
+    old_key = summarizer._key([summarizer.PROMPT_VERSION, "fake-sonnet", "topic", info.model_dump(), ["講者1"], ""],
                               [line.text for line in lines])
     summary = summarizer.Summary.model_validate(_FakeLLM().complete_json("", "", {}, "summary"))
     summarizer._save(tmp_path / "summary_topic.json", old_key, summary)

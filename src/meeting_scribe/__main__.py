@@ -1,4 +1,10 @@
-"""程式進入點：有參數時執行 CLI，沒有參數時開啟圖形介面。
+r"""程式進入點：有參數時執行 CLI，沒有參數時開啟圖形介面。
+
+執行方式（這是整個程式的進入點）：
+    開啟圖形介面：.\.venv\Scripts\python.exe -m meeting_scribe
+    命令列版本：  .\.venv\Scripts\python.exe -m meeting_scribe <子指令>（例：selftest、transcribe）
+    看全部子指令：.\.venv\Scripts\python.exe -m meeting_scribe --help
+    -m meeting_scribe 會執行本檔；沒有參數開 GUI（gui/main_window.py），有參數交給 cli.py。
 
 圖形介面最外層也有錯誤保護：連圖形介面元件都無法載入時（例如安裝檔損毀），
 記錄到日誌並用 Windows 內建的訊息視窗說明，不會無聲無息地結束。

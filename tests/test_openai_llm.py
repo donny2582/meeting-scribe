@@ -1,4 +1,10 @@
-"""OpenAI 文字整理處理（假的 HTTP 回應，不呼叫真實 API）與服務切換。"""
+r"""OpenAI 文字整理處理（假的 HTTP 回應，不呼叫真實 API）與服務切換。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_openai_llm.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_openai_llm.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import json
 from typing import Any

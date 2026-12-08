@@ -1,4 +1,10 @@
-"""音檔格式：不以副檔名限制，交給 ffmpeg 判斷；沒有聲音、損毀的檔案擋下；無法試聽時仍可設定範圍。"""
+r"""音檔格式：不以副檔名限制，交給 ffmpeg 判斷；沒有聲音、損毀的檔案擋下；無法試聽時仍可設定範圍。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_audio_formats.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_audio_formats.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 import subprocess

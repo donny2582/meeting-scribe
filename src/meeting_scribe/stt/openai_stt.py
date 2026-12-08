@@ -1,4 +1,8 @@
-"""OpenAI 具語者辨識的轉錄模型引擎。
+r"""OpenAI 具語者辨識的轉錄模型引擎。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：stt/__init__.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_benchmark.py tests\test_stt_engines.py
 
 API：POST {base_url}/audio/transcriptions（multipart），response_format=diarized_json。
 單檔大小有上限，因此一律切段（預設每段 20 分鐘、重疊 30 秒）並轉成 mp3，
@@ -11,12 +15,14 @@ import logging
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
 
 import httpx
+from pydantic import BaseModel
 
 from meeting_scribe.audio.preprocess import probe_duration
 from meeting_scribe.config import get_secret
+from meeting_scribe.config_types import OpenAISttConfig, SttConfig
+from meeting_scribe.json_types import JsonObject, as_object
 from meeting_scribe.models import RawSegment, SttResult
 from meeting_scribe.stt.base import (
     ProgressCallback,
@@ -30,38 +36,66 @@ from meeting_scribe.stt.base import (
 log = logging.getLogger(__name__)
 
 
-def parse_openai_response(data: dict[str, Any]) -> list[RawSegment]:
-    """把 diarized_json 回應轉成片段清單（時間為該段的相對時間）。"""
+class OpenAISegment(BaseModel):
+    """diarized_json 回應 ``segments`` 的一項（只列出用到的欄位）。"""
+
+    text: str | None = None
+    start: float = 0.0
+    end: float = 0.0
+    speaker: str | int = "?"
+    confidence: float | None = None
+    language: str | None = None
+
+
+class OpenAIResponse(BaseModel):
+    """diarized_json 回應。"""
+
+    segments: list[OpenAISegment] = []
+    language: str | None = None
+
+
+def parse_openai_response(data: JsonObject) -> list[RawSegment]:
+    """把 diarized_json 回應轉成片段清單（時間為該段的相對時間）。
+
+    先用 OpenAIResponse 檢查結構（相當於 Rust 的 serde 反序列化）。
+    """
+    response = OpenAIResponse.model_validate(data)
     segments: list[RawSegment] = []
-    for seg in data.get("segments", []):
-        text = (seg.get("text") or "").strip()
+    for seg in response.segments:
+        text = (seg.text or "").strip()
         if not text:
             continue
         segments.append(
             RawSegment(
-                start=round(float(seg.get("start", 0.0)), 2),
-                end=round(float(seg.get("end", 0.0)), 2),
-                speaker=str(seg.get("speaker", "?")),
+                start=round(seg.start, 2),
+                end=round(seg.end, 2),
+                speaker=str(seg.speaker),
                 text=text,
-                confidence=seg.get("confidence"),
-                lang=seg.get("language") or data.get("language"),
+                confidence=seg.confidence,
+                lang=seg.language or response.language,
             )
         )
     return segments
 
 
-class OpenAISttEngine(SttEngine):
+class OpenAISttEngine(SttEngine[OpenAISttConfig]):
     """OpenAI 轉錄（具語者辨識）。"""
 
     name = "openai"
     display_name = "OpenAI 轉錄（語者辨識）"
 
+    def _section(self, stt: SttConfig) -> OpenAISttConfig:
+        """``[stt.openai]``。"""
+        return stt.get("openai", {})
+
     def version(self) -> str:
+        """引擎名稱與模型。"""
         return f"OpenAI {self.engine_cfg.get('model', '')}"
 
     def _transcribe_file(
         self, path: Path, key: str, locales: list[str], phrases: list[str]
-    ) -> tuple[list[RawSegment], dict]:
+    ) -> tuple[list[RawSegment], JsonObject]:
+        """送出一個檔案並解析回應。"""
         model = self.engine_cfg.get("model")
         if not model:
             raise SttError("尚未設定 OpenAI 模型名稱：請在設定檔 [stt.openai] 填寫 model")
@@ -75,7 +109,7 @@ class OpenAISttEngine(SttEngine):
             form["language"] = locales[0].split("-")[0]
         if phrases and self.engine_cfg.get("send_prompt", False):
             form["prompt"] = "、".join(phrases[:200])
-        timeout = float(self.cfg.get("stt", {}).get("http_timeout_sec", 3600))
+        timeout = self._http_timeout()
 
         def send() -> httpx.Response:
             with open(path, "rb") as fh:
@@ -87,9 +121,9 @@ class OpenAISttEngine(SttEngine):
                     timeout=httpx.Timeout(timeout, connect=30.0),
                 )
 
-        resp = request_with_retry(send, int(self.cfg.get("stt", {}).get("retries", 3)), what="OpenAI")
+        resp = request_with_retry(send, self._retries(), what="OpenAI")
         raise_for_status(resp, "OpenAI")
-        data = resp.json()
+        data = as_object(resp.json())
         return parse_openai_response(data), data
 
     def transcribe(

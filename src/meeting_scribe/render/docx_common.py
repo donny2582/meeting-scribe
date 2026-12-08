@@ -1,4 +1,8 @@
-"""Word 文件共用設定：臺灣繁體中文的語言與字型，讓手機、平板、Mac 的 Word 也能正確顯示中文。
+r"""Word 文件共用設定：臺灣繁體中文的語言與字型，讓手機、平板、Mac 的 Word 也能正確顯示中文。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：render/docx_minutes.py、render/docx_transcript.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_docx_zh_tw.py
 
 python-docx 內建的空白範本來自日文版 Word：預設語言是英文（eastAsia=en-US）、
 字型表只有日文字型（ＭＳ 明朝、ＭＳ ゴシック），也沒有「標楷體」。電腦版 Word 有標楷體時看不出問題，

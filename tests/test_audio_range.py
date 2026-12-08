@@ -1,4 +1,10 @@
-"""語音範圍：拉桿、試聽播放器、只轉錄範圍、時間碼對應原始錄音。"""
+r"""語音範圍：拉桿、試聽播放器、只轉錄範圍、時間碼對應原始錄音。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_audio_range.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_audio_range.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 import struct

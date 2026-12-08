@@ -1,4 +1,9 @@
-"""STT 引擎介面（SPEC 5.1）。"""
+r"""STT 引擎介面（SPEC 5.1）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：cli.py、diagnostics.py、llm/openai_llm.py、stt/__init__.py 等 9 個檔案
+    測試：很多測試檔都會用到（6 個），請執行全部測試：.\.venv\Scripts\python.exe -m pytest
+"""
 
 from __future__ import annotations
 
@@ -7,10 +12,13 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Generic, TypeVar
 
 import httpx
+from pydantic import BaseModel, Field
 
+from meeting_scribe.config_types import AppConfig, SttConfig, SttEngineCommon
+from meeting_scribe.json_types import JsonObject
 from meeting_scribe.models import RawSegment, SttResult
 
 log = logging.getLogger(__name__)
@@ -20,25 +28,45 @@ ProgressCallback = Callable[[float, str], None]
 
 RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 
+#: 各引擎自己的設定型別（例如 Azure 引擎是 AzureConfig）；相當於 Rust trait 的關聯型別
+C_co = TypeVar("C_co", bound=SttEngineCommon, covariant=True)
+
+#: 辨識單一檔案：回傳（段內相對時間的片段, 原始回應 JSON）
+TranscribeFile = Callable[[Path], tuple[list[RawSegment], JsonObject]]
+
+
+class ChunkCheckpoint(BaseModel):
+    """分段轉錄時每一段的暫存（``chunks/chunk_000.json``）。"""
+
+    start: float
+    end: float
+    raw: JsonObject = Field(default_factory=dict)
+    segments: list[RawSegment]
+
 
 class SttError(Exception):
     """語音轉文字失敗（金鑰無效、額度不足、網路錯誤等）。"""
 
 
 def _noop_progress(_pct: float, _msg: str) -> None:
-    return None
+    """不做任何事的進度回呼（呼叫端沒有給 progress 時使用）。"""
+    return
 
 
-class SttEngine(ABC):
-    """所有 STT 引擎共同實作的介面。"""
+class SttEngine(ABC, Generic[C_co]):
+    """所有 STT 引擎共同實作的介面；C_co 是該引擎的設定型別（``[stt.<引擎>]`` 區段）。"""
 
     name: str = ""
     display_name: str = ""
 
-    def __init__(self, cfg: dict[str, Any], ffmpeg: Path) -> None:
+    def __init__(self, cfg: AppConfig, ffmpeg: Path) -> None:
         self.cfg = cfg
-        self.engine_cfg: dict[str, Any] = cfg.get("stt", {}).get(self.name, {})
+        self.engine_cfg: C_co = self._section(cfg.get("stt", {}))
         self.ffmpeg = ffmpeg
+
+    @abstractmethod
+    def _section(self, stt: SttConfig) -> C_co:
+        """從 ``[stt]`` 取出這個引擎自己的設定區段。"""
 
     @abstractmethod
     def version(self) -> str:
@@ -67,10 +95,20 @@ class SttEngine(ABC):
 
     def price_per_hour(self) -> float:
         """設定中的單價（美元／音訊小時）。"""
-        return float(self.engine_cfg.get("price_per_hour", 0.0) or 0.0)
+        common: SttEngineCommon = self.engine_cfg  # 透過共同欄位的型別讀取
+        return float(common.get("price_per_hour", 0.0) or 0.0)
+
+    def _http_timeout(self) -> float:
+        """上傳／轉錄請求的逾時秒數（``[stt] http_timeout_sec``）。"""
+        return float(self.cfg.get("stt", {}).get("http_timeout_sec", 3600))
+
+    def _retries(self) -> int:
+        """網路錯誤的重試次數（``[stt] retries``）。"""
+        return int(self.cfg.get("stt", {}).get("retries", 3))
 
     @staticmethod
     def _progress(progress: ProgressCallback | None) -> ProgressCallback:
+        """沒有給 progress 時換成不做事的回呼，之後就不必一直檢查 None。"""
         return progress or _noop_progress
 
     def _run_chunked(
@@ -81,12 +119,12 @@ class SttEngine(ABC):
         overlap_sec: float,
         work_dir: Path,
         suffix: str,
-        transcribe_file: Callable[[Path], tuple[list[RawSegment], dict]],
+        transcribe_file: TranscribeFile,
         progress: ProgressCallback,
         bitrate: str | None = None,
         force_export: bool = False,
         checkpoint_dir: Path | None = None,
-    ) -> tuple[list[RawSegment], list[dict]]:
+    ) -> tuple[list[RawSegment], list[JsonObject]]:
         """切段（必要時）→ 逐段辨識 → 跨段串接講者。
 
         Args:
@@ -97,18 +135,18 @@ class SttEngine(ABC):
         """
         from meeting_scribe import checkpoint
         from meeting_scribe.audio.preprocess import export_chunk
-        from meeting_scribe.stt.chunk_merge import merge_chunk_results, plan_chunks
+        from meeting_scribe.stt.chunk_merge import ChunkSpan, merge_chunk_results, plan_chunks
 
         spans = plan_chunks(duration, chunk_sec, overlap_sec)
-        results = []
-        raws: list[dict] = []
+        results: list[tuple[ChunkSpan, list[RawSegment]]] = []
+        raws: list[JsonObject] = []
         for span in spans:
             saved_path = checkpoint_dir / "chunks" / f"chunk_{span.index:03d}.json" if checkpoint_dir else None
-            saved = checkpoint.read_json(saved_path) if saved_path else None
-            if saved and abs(saved.get("start", -1) - span.start) < 0.01 and abs(saved.get("end", -1) - span.end) < 0.01:
-                segs = [RawSegment.model_validate(s) for s in saved["segments"]]
+            saved = checkpoint.read_as(saved_path, ChunkCheckpoint) if saved_path else None
+            if saved and abs(saved.start - span.start) < 0.01 and abs(saved.end - span.end) < 0.01:
+                segs = saved.segments
                 results.append((span, segs))
-                raws.append({"chunk": span.index, "offset": span.start, "response": saved.get("raw", {})})
+                raws.append({"chunk": span.index, "offset": span.start, "response": saved.raw})
                 progress(100.0 * (span.index + 1) / len(spans),
                          f"沿用已完成的第 {span.index + 1}/{len(spans)} 段（不重複計費）")
                 continue
@@ -128,8 +166,8 @@ class SttEngine(ABC):
                                    f"會從第 {span.index + 1} 段繼續，已完成的部分不會重複計費）") from exc
                 raise
             if saved_path:
-                checkpoint.write_json(saved_path, {"start": span.start, "end": span.end, "raw": raw,
-                                                   "segments": [s.model_dump() for s in segs]})
+                done = ChunkCheckpoint(start=span.start, end=span.end, raw=raw, segments=segs)
+                checkpoint.write_json(saved_path, done)
             results.append((span, segs))
             raws.append({"chunk": span.index, "offset": span.start, "response": raw})
             log.info("%s 第 %d/%d 段完成，%d 個片段", self.name, span.index + 1, len(spans), len(segs))

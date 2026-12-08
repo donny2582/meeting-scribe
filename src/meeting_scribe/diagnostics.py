@@ -1,6 +1,10 @@
-"""錯誤安全網與問題回報（不依賴圖形介面，CLI 也可使用）。
+r"""錯誤安全網與問題回報（不依賴圖形介面，CLI 也可使用）。
 
-- 日誌：``%LOCALAPPDATA%\\MeetingScribe\\logs\\meeting_scribe.log``，每個檔案最多 1 MB、保留 5 個舊檔；
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：__main__.py、cli.py、gui/error_dialog.py、gui/main_window.py 等 6 個檔案
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_diagnostics.py
+
+- 日誌：``%LOCALAPPDATA%\MeetingScribe\logs\meeting_scribe.log``，每個檔案最多 1 MB、保留 5 個舊檔；
   每次啟動先寫一行版本與系統資訊；未預期的錯誤記下完整的錯誤位置（traceback）。不記錄逐字稿內容。
 - 已知錯誤（金鑰、餘額、網路、檔案格式…）已有清楚的中文說明；其他都視為「未預期的錯誤」（程式的 bug），
   要記錄完整細節並提示使用者回報。
@@ -21,10 +25,11 @@ import zipfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from types import TracebackType
 
 from meeting_scribe import __version__
 from meeting_scribe.config import APP_NAME, documents_dir, localappdata_dir, user_config_path
+from meeting_scribe.config_types import AppConfig
 
 log = logging.getLogger("meeting_scribe.diagnostics")
 
@@ -73,7 +78,7 @@ def setup_logging(verbose: bool = False, console: bool = True) -> Path:
 
 
 # ---- 除錯模式 ----
-def debug_enabled(cfg: dict[str, Any] | None = None) -> bool:
+def debug_enabled(cfg: AppConfig | None = None) -> bool:
     """除錯模式：設定 [general] debug = true，或環境變數 MEETINGSCRIBE_DEBUG=1。"""
     import os
 
@@ -154,7 +159,7 @@ def install_excepthooks(on_error: ErrorCallback | None = None) -> None:
             except Exception:
                 log.exception("顯示錯誤說明失敗")
 
-    def sys_hook(exc_type: type[BaseException], exc: BaseException, tb: Any) -> None:
+    def sys_hook(exc_type: type[BaseException], exc: BaseException, tb: TracebackType | None) -> None:
         if exc.__traceback__ is None:
             exc = exc.with_traceback(tb)
         handle(exc, "")

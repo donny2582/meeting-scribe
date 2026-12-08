@@ -1,5 +1,11 @@
 r"""安裝後自我檢查（SPEC 12 第 5 階段驗收）：不需要 API 金鑰，在本機完成一次處理。
 
+執行方式（透過命令列的 selftest 子指令）：
+    開發版：.\.venv\Scripts\python.exe -m meeting_scribe selftest
+    打包版：MeetingScribe.exe selftest
+    指定輸出資料夾：.\.venv\Scripts\python.exe -m meeting_scribe selftest --out D:\自我檢查
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_selftest.py
+
 為什麼需要：打包成安裝檔時，很容易漏包檔案（例如少了 ffmpeg、OpenCC 字典或設定檔）。
 在開發的電腦上能跑，換到沒裝 Python 的電腦可能就壞了，selftest 就是用來抓這種問題的。
 
@@ -299,7 +305,10 @@ def _check_gui() -> str:
 
     app = QApplication.instance() or QApplication([])
     win = MainWindow()
-    tabs = win.findChildren(type(win.centralWidget()))
+    central = win.centralWidget()  # 型別是 QWidget | None：沒有設定中央元件時是 None
+    if central is None:
+        raise RuntimeError("主視窗沒有中央元件")
+    tabs = win.findChildren(type(central))
     page = win.document
     for name in ("undo_button", "restore_button"):
         if not hasattr(page, name):

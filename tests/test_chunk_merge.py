@@ -1,4 +1,10 @@
-"""長音檔切段與跨段講者串接（SPEC 5.2）。"""
+r"""長音檔切段與跨段講者串接（SPEC 5.2）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_chunk_merge.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_chunk_merge.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import pytest
 

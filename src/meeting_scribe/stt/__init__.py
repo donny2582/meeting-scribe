@@ -1,10 +1,15 @@
-"""STT 引擎：以名稱建立引擎實例。"""
+r"""STT 引擎：以名稱建立引擎實例。
+
+執行方式：不能單獨執行。這是「stt」套件的開頭檔，其他程式匯入這個套件時會自動執行本檔。
+    使用本檔的程式：cli.py、gui/pages.py、tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_review_fixes.py tests\test_soniox.py tests\test_stt_engines.py
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
+from meeting_scribe.config_types import AppConfig, SttEngineCommon
 from meeting_scribe.stt.base import SttEngine, SttError
 
 ENGINE_NAMES = ("azure", "openai", "soniox", "local")
@@ -14,7 +19,7 @@ ENGINE_NAMES = ("azure", "openai", "soniox", "local")
 SPEAKER_COUNT_ENGINES = frozenset({"azure"})
 
 
-def create_engine(name: str, cfg: dict[str, Any], ffmpeg: Path) -> SttEngine:
+def create_engine(name: str, cfg: AppConfig, ffmpeg: Path) -> SttEngine[SttEngineCommon]:
     """依名稱建立 STT 引擎。"""
     if name == "azure":
         from meeting_scribe.stt.azure_speech import AzureSpeechEngine

@@ -1,4 +1,10 @@
-"""錯誤安全網：日誌輪替、錯誤分類與記錄、設定檔格式檢查、問題回報檔、全域錯誤攔截。"""
+r"""錯誤安全網：日誌輪替、錯誤分類與記錄、設定檔格式檢查、問題回報檔、全域錯誤攔截。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_diagnostics.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_diagnostics.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import logging
 import os

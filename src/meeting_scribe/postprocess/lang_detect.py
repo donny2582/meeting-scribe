@@ -1,4 +1,8 @@
-"""片段語言判定（SPEC 6.3）。
+r"""片段語言判定（SPEC 6.3）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：benchmark.py、cli.py、gui/document_page.py、gui/main_window.py 等 10 個檔案
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_lang_detect.py
 
 依字元組成判斷，規則與門檻全部來自 ``assets/languages.toml``：
 

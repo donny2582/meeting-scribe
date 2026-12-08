@@ -1,4 +1,10 @@
-"""贅字規則層與子序列驗證（SPEC 6.4）。"""
+r"""贅字規則層與子序列驗證（SPEC 6.4）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_filler.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_filler.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 from meeting_scribe.postprocess.filler import is_subsequence, remove_fillers_rule, strip_punct
 

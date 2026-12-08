@@ -1,4 +1,10 @@
-"""嚴格檢查發現的問題（重現測試）：復原記憶體、再次 AI 校正改到已命名講者、載入校正檔的時間碼、清空講者儲存格。"""
+r"""嚴格檢查發現的問題（重現測試）：復原記憶體、再次 AI 校正改到已命名講者、載入校正檔的時間碼、清空講者儲存格。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_strict_review.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_strict_review.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 import tracemalloc
@@ -12,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from meeting_scribe.models import RawSegment
 from meeting_scribe.postprocess import ai_review
 from meeting_scribe.postprocess.semantic import suggest_roles
-from meeting_scribe.transcript_io import EditHistory, TranscriptDocument
+from meeting_scribe.transcript_io import EditHistory, MeetingInfo, TranscriptDocument
 
 
 def _segs(n: int) -> list[RawSegment]:
@@ -46,7 +52,7 @@ def test_second_ai_run_keeps_named_speakers() -> None:
                                   "reason": "x"},
                                  {"speaker": "講者2", "name": "公路局", "confidence": "高", "evidence": ["S0002"],
                                   "reason": "自稱"}], "merges": []}])
-    out = suggest_roles(lines, {}, ["主席", "講者2"], set(), llm)
+    out = suggest_roles(lines, MeetingInfo(), ["主席", "講者2"], set(), llm)
     assert [(r.speaker, r.name) for r in out.roles] == [("講者2", "公路局")]
     assert "主席" not in llm.calls[0]["user"].split("請推測這些講者的身分：")[1].splitlines()[0]
 

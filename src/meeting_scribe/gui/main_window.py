@@ -1,4 +1,9 @@
-"""主視窗：所有功能整合在同一個視窗的分頁中。
+r"""主視窗：所有功能整合在同一個視窗的分頁中。
+
+執行方式（開啟圖形介面）：
+    .\.venv\Scripts\python.exe -m meeting_scribe（不加參數；由 __main__.py 呼叫本檔的 run_gui）
+    或：.\scripts\run_dev.ps1
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_settings_gui.py
 
 分頁：轉錄｜引擎評估｜詞庫｜API 金鑰
 - 引擎、會議語言、輸出資料夾在「轉錄」分頁選擇，程式會記住上次的選擇（不另設預設值分頁）。
@@ -30,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from meeting_scribe import config as app_config
 from meeting_scribe import tasks
+from meeting_scribe.config_types import AppConfig
 from meeting_scribe.gui.document_page import DocumentPage
 from meeting_scribe.gui.icon import make_pixmap
 from meeting_scribe.gui.pages import BenchmarkPage, GlossaryPage, TranscribePage
@@ -101,8 +107,7 @@ class MainWindow(QMainWindow):
         }
         for page, label in self._pages.values():
             self.tabs.addTab(page, label)
-        self.tabs.currentChanged.connect(
-            lambda _i: self.tabs.currentWidget() is self.keys and self.keys.refresh_usage())
+        self.tabs.currentChanged.connect(self._tab_changed)
         self.tabs.setTabToolTip(0, "把錄音檔轉成逐字稿")
         self.tabs.setTabToolTip(1, "修正逐字稿、填寫會議資訊、產出文件（也可以匯入已經有的逐字稿）")
         self.tabs.setTabToolTip(2, "第 0 階段：比較語音轉文字引擎，決定預設引擎")
@@ -126,7 +131,8 @@ class MainWindow(QMainWindow):
         quit_button = QPushButton("結束")
         quit_button.clicked.connect(self.close)
         bottom.addWidget(quit_button)
-        QShortcut(QKeySequence.StandardKey.Save, self, activated=lambda: self.save_settings())
+        save_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Save), self)
+        save_shortcut.activated.connect(lambda: self.save_settings())
 
         central = QWidget()
         lay = QVBoxLayout(central)
@@ -178,7 +184,7 @@ class MainWindow(QMainWindow):
         def push(items: list[str], value: str) -> list[str]:
             return ([value] if value else []) + [i for i in items if i and i != value][:9]
 
-        updates = {"ui": {
+        updates: AppConfig = {"ui": {
             "recent_locations": push(list(ui.get("recent_locations", [])), location),
             "recent_chairs": push(list(ui.get("recent_chairs", [])), chair),
             "last_recorder": recorder or ui.get("last_recorder", ""),
@@ -198,7 +204,7 @@ class MainWindow(QMainWindow):
         else:
             self.engines_changed()
 
-    def prepare_run(self, engines: list[str]) -> dict[str, Any] | None:
+    def prepare_run(self, engines: list[str]) -> AppConfig | None:
         """執行前：儲存設定 → 檢查金鑰、Azure 區域、ffmpeg。可以執行時回傳最新設定。"""
         if self.busy():
             QMessageBox.information(self, "請稍候", "另一個工作正在執行，請等它完成或先取消。")
@@ -246,6 +252,11 @@ class MainWindow(QMainWindow):
         return self.cfg
 
     # ---- 設定 ----
+    def _tab_changed(self, _index: int) -> None:
+        """切換分頁：切到「API 金鑰」時更新本月費用。"""
+        if self.tabs.currentWidget() is self.keys:
+            self.keys.refresh_usage()
+
     def save_settings(self, quiet: bool = False) -> bool:
         """儲存已輸入的金鑰與設定；quiet=True 時只在狀態列提示。"""
         saved_keys = self.keys.save_pending()
@@ -261,7 +272,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "儲存程式設定", msg + "。\n\n" + SAVE_DETAIL)
         return True
 
-    def _settings_updates(self) -> dict[str, Any]:
+    def _settings_updates(self) -> AppConfig:
         """要寫入設定檔的內容：各服務的區域與模型，以及「轉錄」分頁的選擇（下次開啟時沿用）。"""
         out = self.transcribe.output.path()
         default_out = app_config.output_dir({})
@@ -385,7 +396,8 @@ def run_gui() -> int:
     except Exception:  # noqa: BLE001 - 設定檔有錯時稍後會說明，這裡先用一般日誌
         debug = diagnostics.debug_enabled()
     setup_logging(verbose=debug, console=False)
-    app = QApplication.instance() or QApplication([])
+    existing = QApplication.instance()  # 型別是 QCoreApplication；確定是 QApplication 才沿用
+    app = existing if isinstance(existing, QApplication) else QApplication([])
     app.setApplicationName("MeetingScribe")
     app.setFont(QFont("Microsoft JhengHei UI", 10))
     app.setStyleSheet(APP_STYLE)

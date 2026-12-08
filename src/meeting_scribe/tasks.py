@@ -1,4 +1,8 @@
-"""可由 CLI 或 GUI 呼叫的核心工作（總機）：GUI 的按鈕和 cli 的指令都打到這裡，再分派給各工作站。
+r"""可由 CLI 或 GUI 呼叫的核心工作（總機）：GUI 的按鈕和 cli 的指令都打到這裡，再分派給各工作站。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：cli.py、gui/document_page.py、gui/main_window.py、gui/pages.py 等 6 個檔案
+    測試：很多測試檔都會用到（17 個），請執行全部測試：.\.venv\Scripts\python.exe -m pytest
 
 分成五組：
 
@@ -22,15 +26,24 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from meeting_scribe.audio.preprocess import find_ffmpeg, preprocess_audio
-from meeting_scribe.config import ENGINE_KEYS, get_secret, user_glossary_dir
-from meeting_scribe.models import SttResult
+from meeting_scribe.config import ENGINE_KEYS, engine_config, get_secret, user_glossary_dir
+from meeting_scribe.config_types import AppConfig
+from meeting_scribe.models import RawSegment, SttResult
 from meeting_scribe.postprocess.glossary import load_glossaries, stt_phrases
 from meeting_scribe.postprocess.lang_detect import LanguageRegistry
 from meeting_scribe.stt import create_engine
 from meeting_scribe.stt.base import ProgressCallback
+
+if TYPE_CHECKING:  # 只有型別檢查時才匯入（避免啟動時載入太多模組）
+    from meeting_scribe.models import Summary
+    from meeting_scribe.postprocess.filler import CleanReport
+    from meeting_scribe.postprocess.glossary import GlossaryEntry
+    from meeting_scribe.postprocess.semantic import Suggestions
+    from meeting_scribe.summarize.validator import ValidationReport
+    from meeting_scribe.transcript_io import MeetingInfo, TranscriptDocument
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +91,7 @@ def default_glossaries() -> list[Path]:
     return sorted(user_glossary_dir().glob("*.csv"))
 
 
-def normalize_languages(codes: list[str] | None, cfg: dict[str, Any], registry: LanguageRegistry) -> list[str]:
+def normalize_languages(codes: list[str] | None, cfg: AppConfig, registry: LanguageRegistry) -> list[str]:
     """整理會議語言清單：補上固定勾選的中文，並檢查語言代碼。
 
     - 有指定就用指定的；沒有就用設定檔的預設值，再沒有就用 ["zh", "en"]。
@@ -128,7 +141,7 @@ def run_transcribe_job(
     audio: Path,
     langs: list[str],
     glossaries: list[Path],
-    cfg: dict[str, Any],
+    cfg: AppConfig,
     registry: LanguageRegistry,
     out_root: Path,
     num_speakers: int | None = None,
@@ -172,7 +185,7 @@ def transcribe_audio(
     audio: Path,
     langs: list[str],
     glossaries: list[Path],
-    cfg: dict[str, Any],
+    cfg: AppConfig,
     registry: LanguageRegistry,
     work_dir: Path,
     num_speakers: int | None = None,
@@ -281,8 +294,8 @@ def shift_to_clip(result: SttResult, clip: tuple[float, float]) -> SttResult:
 
 def localize_if_possible(
     result: SttResult,
-    cfg: dict[str, Any],
-    entries: list[Any],
+    cfg: AppConfig,
+    entries: list[GlossaryEntry],
     report: ProgressCallback,
     checkpoint_file: Path | None = None,
 ) -> SttResult:
@@ -355,7 +368,7 @@ def format_hms(sec: float) -> str:
 # ══ 3. 產出文件（「產出文件」分頁） ═════════════════════════════════════
 
 
-def meeting_folder(out_root: Path, info: Any) -> Path:
+def meeting_folder(out_root: Path, info: MeetingInfo) -> Path:
     r"""每場會議一個輸出資料夾：``輸出資料夾\{民國年月日}_{會議名稱第一行}``，只放產出的檔案。
 
     - 會議名稱有多行時只取第一行；沒有名稱就用「未命名會議」。
@@ -381,14 +394,14 @@ def segment_id(index: int) -> str:
 
 
 def clean_fillers(
-    segments: list[Any],
-    cfg: dict[str, Any],
+    segments: list[RawSegment],
+    cfg: AppConfig,
     registry: LanguageRegistry,
     progress: ProgressCallback | None = None,
     cancel: CancelCheck | None = None,
     checkpoint_file: Path | None = None,
     allow_ai: bool = True,
-) -> tuple[list[Any], Any]:
+) -> tuple[list[RawSegment], CleanReport]:
     """產出文件前刪除贅字（SPEC 6.4）：規則層＋AI 層（有金鑰且未達費用上限時），只刪不改。
 
     1. 內部函式 rule（規則層，不花錢）：先判斷這段是什麼語言，套用該語言的贅字清單；
@@ -449,12 +462,12 @@ def clean_fillers(
 
 
 def suggest_corrections(
-    doc: Any,
-    cfg: dict[str, Any],
+    doc: TranscriptDocument,
+    cfg: AppConfig,
     progress: ProgressCallback | None = None,
     cancel: CancelCheck | None = None,
     want_roles: bool = True,
-) -> Any:
+) -> Suggestions:
     """「AI 校正」按鈕：只產生建議（語意與講者角色），使用者確認後才用 semantic.apply_suggestions 套用。
 
     1. 準備資料：會議資訊、講者名單、每段的（編號、時間碼、講者、內容）。
@@ -486,7 +499,7 @@ def suggest_corrections(
 
     # 1. 準備資料
     entries = load_glossaries(default_glossaries())
-    info = doc.info.model_dump()
+    info = doc.info
     speakers = doc.speakers()
     names = [doc.display_name(s) for s in speakers]
     lines = [
@@ -551,8 +564,8 @@ def suggest_corrections(
 class MinutesOutput:
     """AI 整理會議紀錄的結果（包裹）：摘要、依據驗證結果、summary json，以及實際產出的檔案。"""
 
-    summary: Any
-    validation: Any
+    summary: Summary
+    validation: ValidationReport
     json_path: Path
     minutes_path: Path | None = None  # 會議紀錄 .docx
     png_path: Path | None = None  # 心智圖 PNG
@@ -564,9 +577,9 @@ class MinutesOutput:
 
 
 def summarize_meeting(
-    doc: Any,
-    pairs: list[tuple[int, Any]],
-    cfg: dict[str, Any],
+    doc: TranscriptDocument,
+    pairs: list[tuple[int, RawSegment]],
+    cfg: AppConfig,
     out_dir: Path,
     progress: ProgressCallback | None = None,
     cancel: CancelCheck | None = None,
@@ -609,7 +622,7 @@ def summarize_meeting(
         for i, s in pairs
     ]
     speakers = list(dict.fromkeys(doc.display_name(s.speaker) for _, s in pairs))
-    info = doc.info.model_dump()
+    info = doc.info
     reference = build_reference(load_term_map(), load_glossaries(default_glossaries()))
     summary = summarize(lines, info, speakers, llm, cfg, reference, report, Path(doc.folder) / "_work")
 
@@ -634,9 +647,9 @@ def summarize_meeting(
 
 
 def render_outputs(
-    doc: Any,
-    summary: Any,
-    cfg: dict[str, Any],
+    doc: TranscriptDocument,
+    summary: Summary,
+    cfg: AppConfig,
     out_dir: Path,
     progress: ProgressCallback | None = None,
 ) -> tuple[Path | None, Path | None, Path | None]:
@@ -705,17 +718,32 @@ class BenchmarkOutput:
 
 
 def load_or_transcribe(
-    cache: Path, reuse: bool, progress: ProgressCallback | None = None, **kwargs: Any
+    cache: Path,
+    reuse: bool,
+    progress: ProgressCallback | None,
+    *,
+    engine_name: str,
+    audio: Path,
+    langs: list[str],
+    glossaries: list[Path],
+    cfg: AppConfig,
+    registry: LanguageRegistry,
+    work_dir: Path,
+    cancel: CancelCheck | None = None,
+    use_cache: bool = True,
 ) -> SttResult:
-    """有快取且 reuse=True 時沿用先前結果，否則轉錄並寫入快取。
+    """有快取且 reuse=True 時沿用先前結果，否則呼叫 transcribe_audio 轉錄並寫入快取。
 
-    ``**kwargs``：其他參數全部收下，原封不動轉交給 transcribe_audio，所以不必一一列出那麼多參數。
+    ``*`` 之後的參數只能用「名稱=值」傳入（避免順序搞錯），原封不動轉交給 transcribe_audio。
     """
     if reuse and cache.exists():
         if progress:
             progress(100, f"沿用先前結果：{cache.name}")
         return SttResult.model_validate_json(cache.read_text(encoding="utf-8"))
-    result = transcribe_audio(progress=progress, **kwargs)
+    result = transcribe_audio(
+        engine_name=engine_name, audio=audio, langs=langs, glossaries=glossaries, cfg=cfg, registry=registry,
+        work_dir=work_dir, progress=progress, cancel=cancel, use_cache=use_cache,
+    )
     cache.write_text(result.model_dump_json(indent=2), encoding="utf-8")
     return result
 
@@ -737,7 +765,7 @@ def reference_status(path: Path) -> str:
 
     if not path.exists():
         return "missing"
-    meta = checkpoint.read_json(path.parent / _REFERENCE_META) or {}
+    meta = checkpoint.read_as(path.parent / _REFERENCE_META, dict[str, str]) or {}
     return "uncorrected" if meta.get(path.name) == _sha1(path) else "corrected"
 
 
@@ -746,7 +774,7 @@ def make_reference(
     engine_name: str,
     langs: list[str],
     glossaries: list[Path],
-    cfg: dict[str, Any],
+    cfg: AppConfig,
     registry: LanguageRegistry,
     out_csv: Path,
     progress: ProgressCallback | None = None,
@@ -777,7 +805,7 @@ def make_reference(
             progress(100, f"已校正的標準答案已備份為 {backup.name}")
     write_reference_draft(result.segments, out_csv, registry)
     meta_path = out_csv.parent / _REFERENCE_META
-    meta = checkpoint.read_json(meta_path) or {}
+    meta = checkpoint.read_as(meta_path, dict[str, str]) or {}
     meta[out_csv.name] = _sha1(out_csv)  # 記下草稿指紋，用來判斷之後有沒有校正
     checkpoint.write_json(meta_path, meta)
     return out_csv
@@ -789,7 +817,7 @@ def run_benchmark(
     engines: list[str],
     langs: list[str],
     glossaries: list[Path],
-    cfg: dict[str, Any],
+    cfg: AppConfig,
     registry: LanguageRegistry,
     out_dir: Path,
     reuse: bool = False,
@@ -849,25 +877,23 @@ def run_benchmark(
             return d
 
         try:
-            common = {
-                "engine_name": name, "glossaries": glossaries, "cfg": cfg, "registry": registry,
-                "cancel": cancel, "use_cache": False,  # 評估要重新量測處理時間
-            }
             result = load_or_transcribe(
                 work / f"{audio.stem}_{name}.json", reuse, sub,
-                audio=audio, langs=langs, work_dir=run_dir("main"), **common,
+                engine_name=name, audio=audio, langs=langs, glossaries=glossaries, cfg=cfg, registry=registry,
+                work_dir=run_dir("main"), cancel=cancel, use_cache=False,  # 評估要重新量測處理時間
             )
             lang_result = None
             if lang_audio:
                 lang_result = load_or_transcribe(
                     work / f"{lang_audio.stem}_{name}.json", reuse, sub,
-                    audio=lang_audio, langs=lang_langs or langs, work_dir=run_dir("lang"), **common,
+                    engine_name=name, audio=lang_audio, langs=lang_langs or langs, glossaries=glossaries,
+                    cfg=cfg, registry=registry, work_dir=run_dir("lang"), cancel=cancel, use_cache=False,
                 )
         except (SttError, AudioError) as exc:
             errors[name] = str(exc)
             log.error("引擎 %s 失敗：%s", name, exc)
             continue
-        price = float(cfg.get("stt", {}).get(name, {}).get("price_per_hour", 0.0) or 0.0)
+        price = float(engine_config(cfg, name).get("price_per_hour", 0.0) or 0.0)
         results.append(result)
         reports.append(evaluate(result, ref, registry, terms, price, lang_result, lang_ref))
 

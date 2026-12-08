@@ -1,4 +1,9 @@
-"""把檔案移到 Windows 資源回收筒（可以從回收筒還原），不直接永久刪除。"""
+r"""把檔案移到 Windows 資源回收筒（可以從回收筒還原），不直接永久刪除。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/pages.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_settings_gui.py
+"""
 
 from __future__ import annotations
 

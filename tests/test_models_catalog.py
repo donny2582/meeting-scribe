@@ -1,4 +1,10 @@
-"""模型清單、各工作的模型下拉選單、「＋」新增、從服務更新模型清單。"""
+r"""模型清單、各工作的模型下拉選單、「＋」新增、從服務更新模型清單。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_models_catalog.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_models_catalog.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 from pathlib import Path

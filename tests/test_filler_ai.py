@@ -1,4 +1,10 @@
-"""刪除贅字：規則層＋AI 層＋子序列驗證＋逐批存檔（假的 LLM，不呼叫真實 API）。"""
+r"""刪除贅字：規則層＋AI 層＋子序列驗證＋逐批存檔（假的 LLM，不呼叫真實 API）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_filler_ai.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_filler_ai.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import json
 from pathlib import Path

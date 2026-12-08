@@ -1,4 +1,9 @@
-"""自訂詞庫（SPEC 第 8 章）：讀取、STT 提示詞彙、誤寫校正。"""
+r"""自訂詞庫（SPEC 第 8 章）：讀取、STT 提示詞彙、誤寫校正。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/pages.py、postprocess/localize.py、postprocess/semantic.py、tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_glossary.py
+"""
 
 from __future__ import annotations
 

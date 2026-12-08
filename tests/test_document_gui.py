@@ -1,4 +1,10 @@
-"""「產出文件」分頁（離屏測試）。"""
+r"""「產出文件」分頁（離屏測試）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_document_gui.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_document_gui.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 from pathlib import Path

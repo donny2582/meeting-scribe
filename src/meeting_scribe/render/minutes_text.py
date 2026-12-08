@@ -1,4 +1,8 @@
-"""公文編號用的國字數字（會議紀錄 .docx 使用）。
+r"""公文編號用的國字數字（會議紀錄 .docx 使用）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：render/docx_minutes.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_summary.py
 
 原本第 2 階段的「會議紀錄草稿（純文字預覽）」已由第 3 階段的會議紀錄 .docx 取代，預覽功能已移除。
 """

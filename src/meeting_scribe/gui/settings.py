@@ -1,11 +1,15 @@
-"""「API 金鑰」分頁（SPEC 4.4）：只有兩個區塊。
+r"""「API 金鑰」分頁（SPEC 4.4）：只有兩個區塊。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/main_window.py、gui/pages.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_settings_gui.py
 
 - 語音轉錄：選擇服務（Azure／OpenAI／Soniox），只顯示該服務的金鑰與附加設定（區域、模型名稱）；
   與「轉錄」分頁的引擎同步。
 - 文字整理處理：選擇服務（Anthropic／OpenAI），用於臺灣繁體在地化與之後的會議紀錄摘要。
 - API 金鑰存在 Windows 認證管理員，畫面只顯示末 4 碼；狀態以顏色區分：
   綠＝已設定、紅＝目前選的服務需要但尚未設定、橘＝建議設定、灰＝目前用不到。
-- 附加設定寫入使用者設定檔 ``%APPDATA%\\MeetingScribe\\config.toml``（只寫覆寫的項目）。
+- 附加設定寫入使用者設定檔 ``%APPDATA%\MeetingScribe\config.toml``（只寫覆寫的項目）。
 - 引擎、會議語言、輸出資料夾在「轉錄」分頁選擇，並記住上次的選擇；API 單價只在設定檔中調整。
 """
 
@@ -13,7 +17,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from typing import Any
+from typing import cast
 
 import httpx
 from PySide6.QtCore import QObject, Signal
@@ -39,6 +43,7 @@ from PySide6.QtWidgets import (
 
 from meeting_scribe import config as app_config
 from meeting_scribe import models_catalog
+from meeting_scribe.config_types import AppConfig, FetchedModel
 from meeting_scribe.gui.widgets import ERROR_COLOR, OK_COLOR, WARN_COLOR, ModelPicker, hint
 
 AZURE_REGIONS = ["eastasia", "southeastasia", "japaneast", "japanwest", "koreacentral",
@@ -57,7 +62,7 @@ KEY_HELP = {
 }
 
 
-def check_key(name: str, key: str, cfg: dict[str, Any]) -> tuple[bool, str]:
+def check_key(name: str, key: str, cfg: AppConfig) -> tuple[bool, str]:
     """以最小的唯讀請求確認金鑰是否有效，回傳（是否成功, 說明）。"""
     stt = cfg.get("stt", {})
     try:
@@ -146,7 +151,7 @@ class KeysPage(QWidget):
 
     def __init__(
         self,
-        cfg_provider: Callable[[], dict[str, Any]],
+        cfg_provider: Callable[[], AppConfig],
         get_secret: Callable[[str], str | None] = app_config.get_secret,
         set_secret: Callable[[str, str], None] = app_config.set_secret,
         delete_secret: Callable[[str], None] = app_config.delete_secret,
@@ -182,13 +187,15 @@ class KeysPage(QWidget):
         self.azure_region.setEditable(True)
         self.azure_region.addItems(AZURE_REGIONS)
         self.azure_region.setCurrentText(stt.get("azure", {}).get("region", ""))
-        self.azure_region.lineEdit().setPlaceholderText("申請 Azure 語音服務時選的區域，例：eastasia")
+        region_edit = self.azure_region.lineEdit()  # 可編輯的下拉選單才有輸入框
+        if region_edit is not None:
+            region_edit.setPlaceholderText("申請 Azure 語音服務時選的區域，例：eastasia")
         self.azure_endpoint = QLineEdit(stt.get("azure", {}).get("endpoint", ""))
         self.azure_endpoint.setPlaceholderText("通常留空")
         self.custom: dict[str, list[str]] = {
             k: list(v) for k, v in cfg.get("models", {}).get("custom", {}).items()
         }
-        self.fetched: dict[str, list[dict[str, str]]] = {
+        self.fetched: dict[str, list[FetchedModel | str]] = {
             k: list(v) for k, v in cfg.get("models", {}).get("fetched", {}).items()
         }
         self._fetch_signals = _FetchSignals()
@@ -225,9 +232,11 @@ class KeysPage(QWidget):
         self.task_models: dict[tuple[str, str], ModelPicker] = {}
         for code, _label, key in LLM_SERVICES:
             page = self._service_page(key, [], None)
+            page_layout = page.layout()
+            assert page_layout is not None  # _service_page 一定會建立版面；這行讓型別檢查知道不是 None
             if code == "openai":
-                page.layout().addWidget(self.shared_note)
-            page.layout().addWidget(self._task_grid(code, cfg))
+                page_layout.addWidget(self.shared_note)
+            page_layout.addWidget(self._task_grid(code, cfg))
             self.llm_stack.addWidget(page)
         v.addWidget(self.llm_stack)
         lay.addWidget(box)
@@ -252,7 +261,7 @@ class KeysPage(QWidget):
         self._on_llm_changed()
         self.refresh()
 
-    def _picker(self, kind: str, cfg: dict[str, Any], value: str, recommended: str | None = None) -> ModelPicker:
+    def _picker(self, kind: str, cfg: AppConfig, value: str, recommended: str | None = None) -> ModelPicker:
         """建立模型下拉選單；同一類別的選單共用「＋」新增的模型。"""
         opts = [(o.id, o.label, o.note) for o in models_catalog.options(kind, cfg)]
         picker = ModelPicker(opts, recommended)
@@ -269,7 +278,7 @@ class KeysPage(QWidget):
         for picker in self._pickers.get(kind, []):
             picker.add_option(model_id)
 
-    def _budget_box(self, cfg: dict[str, Any]) -> QGroupBox:
+    def _budget_box(self, cfg: AppConfig) -> QGroupBox:
         """「3. 費用」：每月上限、本月已使用、各服務明細、累計。"""
         box = QGroupBox("3. 費用")
         v = QVBoxLayout(box)
@@ -410,7 +419,7 @@ class KeysPage(QWidget):
         msg = f"服務目前提供 {len(found)} 個模型，新增 {added} 個到下拉選單。" if found else "服務沒有回傳可用的模型。"
         QMessageBox.information(self, "更新模型清單", msg + "\n按右上角「儲存程式設定」後會記住這份清單。")
 
-    def _task_grid(self, provider: str, cfg: dict[str, Any]) -> QWidget:
+    def _task_grid(self, provider: str, cfg: AppConfig) -> QWidget:
         """「每項工作用哪個模型」：工作名稱｜模型下拉選單＋「＋」，下方灰字為建議與每場費用。"""
         box = QWidget()
         grid = QGridLayout(box)
@@ -423,7 +432,9 @@ class KeysPage(QWidget):
         head.addStretch(1)
         head.addWidget(self._refresh_button(provider))
         grid.addLayout(head, 0, 0, 1, 2)
-        selected = cfg.get("llm", {}).get(provider, {}).get("models", {})
+        llm = cfg.get("llm", {})
+        section = llm.get("anthropic", {}) if provider == "anthropic" else llm.get("openai", {})
+        selected = section.get("models", {})
         labels = {o.id: o.label for o in models_catalog.builtin_options(provider)}
         row = 1
         for task in models_catalog.tasks():
@@ -564,7 +575,8 @@ class KeysPage(QWidget):
         if not key:
             QMessageBox.information(self, "測試連線", "請先貼上金鑰。")
             return
-        cfg = app_config._deep_merge(self._cfg_provider(), self.updates())  # 用畫面上尚未儲存的值
+        merged = app_config._deep_merge(self._cfg_provider(), self.updates())  # 用畫面上尚未儲存的值
+        cfg = cast(AppConfig, merged)
         editor.test.setEnabled(False)
         editor.test.setText("測試中…")
 
@@ -587,7 +599,11 @@ class KeysPage(QWidget):
     def has_azure_location(self) -> bool:
         return bool(self.azure_region.currentText().strip() or self.azure_endpoint.text().strip())
 
-    def updates(self) -> dict[str, Any]:
+    def _task_models_of(self, provider: str) -> dict[str, str]:
+        """某個文字整理服務各項工作選的模型：{工作代碼: 模型名稱}。"""
+        return {task: picker.value() for (p, task), picker in self.task_models.items() if p == provider}
+
+    def updates(self) -> AppConfig:
         """要寫入使用者設定檔的項目。"""
         return {
             "stt": {
@@ -599,8 +615,8 @@ class KeysPage(QWidget):
             },
             "llm": {
                 "provider": self.llm_provider(),
-                **{p: {"models": {t: pk.value() for (pp, t), pk in self.task_models.items() if pp == p}}
-                   for p, _l, _k in LLM_SERVICES},
+                "anthropic": {"models": self._task_models_of("anthropic")},
+                "openai": {"models": self._task_models_of("openai")},
             },
             "budget": {"monthly_limit_usd": round(self.budget_limit.value(), 2)},
             "models": {"custom": {k: list(v) for k, v in self.custom.items()},

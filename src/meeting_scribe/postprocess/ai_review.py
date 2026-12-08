@@ -1,4 +1,8 @@
-"""AI 校正的比對：逐字稿草稿（基準）與 AI 校正結果的對齊、變更標記、逐列「還原講者」、輸出 txt。
+r"""AI 校正的比對：逐字稿草稿（基準）與 AI 校正結果的對齊、變更標記、逐列「還原講者」、輸出 txt。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/correction_dialog.py、gui/document_page.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_ai_review.py
 
 - 雲端比對：AI 校正前的逐字稿就是基準，套用後記下校正後的講者。
 - 已有現成校正檔：以「逐字稿草稿」為主（left join），依時間碼對齊「逐字稿草稿_AI校正」；
@@ -8,13 +12,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from meeting_scribe.models import RawSegment
 from meeting_scribe.transcript_io import AiReview, TranscriptDocument, import_transcript
+
+if TYPE_CHECKING:
+    from meeting_scribe.postprocess.semantic import RoleSuggestion
 
 DEFAULT_TOLERANCE_SEC = 2.0
 NO_SPEAKER = "講者"  # 匯入時沒有講者的列，會以這個名稱表示
@@ -141,9 +149,10 @@ def _hms(sec: float) -> str:
 
 
 def write_txt(segments: list[RawSegment], path: Path, title: str, note: str,
-              name_of: Any = None, timed: bool = True) -> Path:
+              name_of: Callable[[str], str] | None = None, timed: bool = True) -> Path:
     """寫成與「逐字稿草稿.txt」相同格式的文字檔（[時:分:秒] 講者：內容），可再匯入或比對。"""
-    name_of = name_of or (lambda s: s)
+    if name_of is None:
+        name_of = str  # 沒有給就直接用講者代號
     lines = [f"會議名稱：{title or '（未填）'}", note, f"產生時間：{datetime.now():%Y-%m-%d %H:%M}", ""]
     for s in segments:
         stamp = f"[{_hms(s.start)}] " if timed else ""
@@ -153,7 +162,7 @@ def write_txt(segments: list[RawSegment], path: Path, title: str, note: str,
     return path
 
 
-def apply_roles_per_row(doc: TranscriptDocument, roles: list[Any]) -> int:
+def apply_roles_per_row(doc: TranscriptDocument, roles: list[RoleSuggestion]) -> int:
     """講者角色逐列套用（把該講者的每一列改成建議名稱），讓每一列都能單獨「還原講者」。回傳命名的講者數。"""
     named = 0
     for role in roles:

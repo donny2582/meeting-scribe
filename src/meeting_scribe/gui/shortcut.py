@@ -1,4 +1,8 @@
-"""建立桌面捷徑（開發版以 pythonw 啟動；打包後直接指向 exe）。"""
+"""建立桌面捷徑（開發版以 pythonw 啟動；打包後直接指向 exe）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/main_window.py
+"""
 
 from __future__ import annotations
 

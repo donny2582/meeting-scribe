@@ -1,4 +1,8 @@
-"""從 GitHub Releases 更新或切換版本（「版本」分頁使用）。
+r"""從 GitHub Releases 更新或切換版本（「版本」分頁使用）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/version_page.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_updater.py
 
 - 只查詢設定檔 ``[update] repo`` 指定的官方儲存庫（公開儲存庫，不需要金鑰，不送出任何使用者資料）。
 - 只列出 ``min_version``（0.5.4）以後、有安裝檔的版本；更早的版本沒有這個功能，不提供切換。
@@ -19,12 +23,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import httpx
 
 from meeting_scribe import __version__
 from meeting_scribe.config import localappdata_dir
+from meeting_scribe.config_types import AppConfig, UpdateConfig
 
 log = logging.getLogger(__name__)
 
@@ -76,15 +80,16 @@ class ReleaseInfo:
         return parse_version(self.version)
 
 
-def _settings(cfg: dict[str, Any]) -> dict[str, Any]:
+def _settings(cfg: AppConfig) -> UpdateConfig:
+    """設定檔的 ``[update]`` 區段。"""
     return cfg.get("update", {})
 
 
-def repo_of(cfg: dict[str, Any]) -> str:
+def repo_of(cfg: AppConfig) -> str:
     return str(_settings(cfg).get("repo", "donny2582/meeting-scribe"))
 
 
-def releases_page(cfg: dict[str, Any]) -> str:
+def releases_page(cfg: AppConfig) -> str:
     return f"https://github.com/{repo_of(cfg)}/releases"
 
 
@@ -98,7 +103,7 @@ def _official(url: str, repo: str) -> bool:
     return url.startswith(f"https://github.com/{repo}/releases/download/")
 
 
-def list_releases(cfg: dict[str, Any], include_prerelease: bool = True,
+def list_releases(cfg: AppConfig, include_prerelease: bool = True,
                   client: httpx.Client | None = None) -> list[ReleaseInfo]:
     """查詢 GitHub Releases，回傳 min_version 以後、有安裝檔的版本（新到舊）。"""
     repo = repo_of(cfg)
@@ -243,7 +248,7 @@ def launch_installer(installer: Path) -> None:
     log.info("啟動安裝：%s %s", installer.name, " ".join(args))
 
 
-def should_check_today(cfg: dict[str, Any], now: datetime | None = None) -> bool:
+def should_check_today(cfg: AppConfig, now: datetime | None = None) -> bool:
     """開啟程式時是否要自動檢查（設定開啟、而且今天還沒檢查過）。"""
     settings = _settings(cfg)
     if not settings.get("check_on_startup", True):

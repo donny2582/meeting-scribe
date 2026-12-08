@@ -1,4 +1,10 @@
-"""「版本」分頁與更新：查詢 GitHub Releases、篩選 0.5.4 以後、下載與檢查碼驗證、安裝流程（全部模擬，不連網、不安裝）。"""
+r"""「版本」分頁與更新：查詢 GitHub Releases、篩選 0.5.4 以後、下載與檢查碼驗證、安裝流程（全部模擬，不連網、不安裝）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_updater.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_updater.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import hashlib
 import os

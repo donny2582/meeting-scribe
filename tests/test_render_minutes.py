@@ -1,4 +1,10 @@
-"""第 3 階段：會議紀錄 .docx 版面、Word 註解、待查證標示、心智圖 PNG 與 XMind。"""
+r"""第 3 階段：會議紀錄 .docx 版面、Word 註解、待查證標示、心智圖 PNG 與 XMind。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_render_minutes.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_render_minutes.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import json
 import zipfile

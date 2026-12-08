@@ -1,4 +1,10 @@
-"""臺灣繁體在地化（假的 LLM，不呼叫真實 API）。"""
+r"""臺灣繁體在地化（假的 LLM，不呼叫真實 API）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_localize.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_localize.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 from types import SimpleNamespace
 from typing import Any

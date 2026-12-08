@@ -1,4 +1,8 @@
-"""民國年、星期、時間的格式化（SPEC 4.1、9.2）。
+r"""民國年、星期、時間的格式化（SPEC 4.1、9.2）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/document_page.py、render/docx_minutes.py、render/docx_transcript.py、tasks.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_document.py
 
 例：115年11月9日(星期二)、下午2時00分、散會(下午4時30分)。
 """

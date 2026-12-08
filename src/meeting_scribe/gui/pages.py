@@ -1,5 +1,8 @@
 """工作分頁：「轉錄」「引擎評估」「詞庫」。
 
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/main_window.py
+
 每個工作分頁的主要按鈕放在分頁下方；按下後由主視窗（host）先儲存設定並檢查金鑰，
 再交給 :class:`RunPanel` 在背景執行，介面不會卡住。
 """
@@ -41,6 +44,7 @@ from PySide6.QtWidgets import (
 from meeting_scribe import tasks
 from meeting_scribe.audio.preprocess import SUPPORTED_DESCRIPTION
 from meeting_scribe.config import default_glossary_names, user_glossary_dir
+from meeting_scribe.config_types import AppConfig
 from meeting_scribe.gui.audio_range import AudioRangePicker, hms
 from meeting_scribe.gui.settings import ENGINES
 from meeting_scribe.gui.widgets import (
@@ -64,7 +68,7 @@ class Host(Protocol):
 
     registry: LanguageRegistry
 
-    def prepare_run(self, engines: list[str]) -> dict[str, Any] | None:
+    def prepare_run(self, engines: list[str]) -> AppConfig | None:
         """儲存設定、檢查金鑰與 ffmpeg；可以執行時回傳最新設定，否則回傳 None。"""
 
     def go_to(self, page: str) -> None:
@@ -120,7 +124,7 @@ class GlossaryChecklist(QListWidget):
 class TranscribePage(QWidget):
     """「轉錄」分頁：選錄音檔 → 設定 → 開始轉錄，輸出 JSON 與逐字稿草稿。"""
 
-    def __init__(self, host: Host, cfg: dict[str, Any], output_dir: Path) -> None:
+    def __init__(self, host: Host, cfg: AppConfig, output_dir: Path) -> None:
         super().__init__()
         self.host = host
         self.last_output: tasks.TranscribeOutput | None = None
@@ -285,7 +289,7 @@ class BenchmarkPage(QWidget):
     沒有標準答案也能評估（快速比較）；有校正過的標準答案時才計算字元錯誤率等正確率。
     """
 
-    def __init__(self, host: Host, cfg: dict[str, Any], output_dir: Path) -> None:
+    def __init__(self, host: Host, cfg: AppConfig, output_dir: Path) -> None:
         super().__init__()
         self.host = host
         self.report_path: Path | None = None
@@ -466,6 +470,8 @@ class BenchmarkPage(QWidget):
             problems.append("至少一個比較引擎")
         if problems:
             QMessageBox.information(self, "開始評估", "請先完成：\n・" + "\n・".join(problems))
+            return
+        if audio is None or out is None:  # 上面已檢查過；這行讓型別檢查知道兩者都不是 None
             return
         unchecked = [p.name for p in refs if tasks.reference_status(p) == "uncorrected"]
         if unchecked:

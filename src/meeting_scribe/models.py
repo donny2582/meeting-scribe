@@ -1,8 +1,15 @@
-"""pydantic 資料結構（SPEC 5.1、6.1）。"""
+r"""pydantic 資料結構（SPEC 5.1、6.1）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：benchmark.py、postprocess/ai_review.py、postprocess/localize.py、render/docx_minutes.py 等 17 個檔案
+    測試：很多測試檔都會用到（20 個），請執行全部測試：.\.venv\Scripts\python.exe -m pytest
+"""
 
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
+
+from meeting_scribe.json_types import JsonObject
 
 
 class RawSegment(BaseModel):
@@ -26,7 +33,7 @@ class SttResult(BaseModel):
     elapsed_sec: float
     locales: list[str]
     segments: list[RawSegment]
-    raw_responses: list[dict] = Field(default_factory=list, description="引擎原始回應（完整保留）")
+    raw_responses: list[JsonObject] = Field(default_factory=list, description="引擎原始回應（完整保留）")
     script_conversion: str | None = Field(default=None, description="已套用的中文字形轉換，例：s2twp")
     needs_zh_tw_localization: bool = Field(
         default=False, description="尚待 LLM 做臺灣繁體在地化（見 postprocess/localize.py）"

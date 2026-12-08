@@ -1,4 +1,8 @@
-"""「版本」分頁：從 GitHub Releases 更新到新版，或退回 0.5.4 以後的任一版本。"""
+"""「版本」分頁：從 GitHub Releases 更新到新版，或退回 0.5.4 以後的任一版本。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/main_window.py
+"""
 
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from meeting_scribe import updater
+from meeting_scribe.config_types import UpdateConfig
 from meeting_scribe.gui.widgets import OK_COLOR, RunPanel, hint, open_path, primary_button
 
 
@@ -55,10 +60,10 @@ class VersionPage(QWidget):
         settings = host.cfg.get("update", {})
         self.include_pre = QCheckBox("顯示預覽版")
         self.include_pre.setChecked(bool(settings.get("include_prerelease", False)))
-        self.include_pre.toggled.connect(lambda _on: (self._save_option("include_prerelease", _on), self.refresh()))
+        self.include_pre.toggled.connect(self._toggle_prerelease)
         self.auto_check = QCheckBox("開啟程式時檢查新版本（一天一次，只提醒、不會自動安裝）")
         self.auto_check.setChecked(bool(settings.get("check_on_startup", True)))
-        self.auto_check.toggled.connect(lambda on: self._save_option("check_on_startup", on))
+        self.auto_check.toggled.connect(lambda on: self._save_option({"check_on_startup": on}))
         opts.addWidget(self.include_pre)
         opts.addWidget(self.auto_check)
         opts.addStretch(1)
@@ -127,11 +132,17 @@ class VersionPage(QWidget):
             pass
         self.host.statusBar().showMessage(f"除錯模式已{'開啟' if on else '關閉'}", 5000)
 
-    def _save_option(self, key: str, value: Any) -> None:
+    def _toggle_prerelease(self, on: bool) -> None:
+        """勾選／取消「顯示預覽版」：記住選擇並重新查詢。"""
+        self._save_option({"include_prerelease": on})
+        self.refresh()
+
+    def _save_option(self, option: UpdateConfig) -> None:
+        """把「版本」分頁的選項存到使用者設定檔的 ``[update]``。"""
         from meeting_scribe.config import load_config, save_user_overrides
 
         try:
-            save_user_overrides({"update": {key: value}})
+            save_user_overrides({"update": option})
             self.host.cfg = load_config()
         except OSError:
             pass
@@ -273,7 +284,7 @@ class VersionPage(QWidget):
     def _background_checked(self, result: Any) -> None:
         from datetime import datetime
 
-        self._save_option("last_check", datetime.now().strftime("%Y-%m-%d"))
+        self._save_option({"last_check": datetime.now().strftime("%Y-%m-%d")})
         if isinstance(result, Exception):
             return
         self.show_releases(result)

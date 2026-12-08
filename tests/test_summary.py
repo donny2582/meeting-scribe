@@ -1,4 +1,10 @@
-"""第 2 階段：AI 整理討論事項、結論、待辦（假的 LLM，不呼叫真實 API）。"""
+r"""第 2 階段：AI 整理討論事項、結論、待辦（假的 LLM，不呼叫真實 API）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_summary.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_summary.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import json
 from pathlib import Path
@@ -14,7 +20,7 @@ from meeting_scribe.render.minutes_text import cn_number
 from meeting_scribe.summarize.schema import summary_schema
 from meeting_scribe.summarize.summarizer import Line, SummaryError, call_summary, make_line, summarize
 from meeting_scribe.summarize.validator import validate_summary
-from meeting_scribe.transcript_io import TranscriptDocument
+from meeting_scribe.transcript_io import MeetingInfo, TranscriptDocument
 
 
 def _all_objects(schema: dict) -> list[dict]:
@@ -110,7 +116,7 @@ def _lines(n: int, gap: float = 30) -> list[Line]:
 
 
 def test_summarize_single_pass_and_cache(tmp_path: Path) -> None:
-    info = {"title": "研商會", "meeting_type": "agenda", "agenda": ["永續提升人行安全計畫"], "chair": "陳次長"}
+    info = MeetingInfo(title="研商會", meeting_type="agenda", agenda=["永續提升人行安全計畫"], chair="陳次長")
     llm = FakeLLM([_summary()])
     s = summarize(_lines(5), info, ["講者1", "講者2"], llm, load_config(), "【用語對照表】", None, tmp_path)
     assert s.model == "fake-sonnet" and len(llm.calls) == 1
@@ -119,7 +125,7 @@ def test_summarize_single_pass_and_cache(tmp_path: Path) -> None:
     assert "S0003 [00:01:00] 講者3：第2段內容。" in user and "- 永續提升人行安全計畫" in user and "陳次長" in user
     summarize(_lines(5), info, ["講者1", "講者2"], llm, load_config(), "【用語對照表】", None, tmp_path)
     assert len(llm.calls) == 1  # 內容沒變 → 沿用，不重複計費
-    info2 = dict(info, meeting_type="qa")
+    info2 = info.model_copy(update={"meeting_type": "qa"})
     summarize(_lines(5), info2, ["講者1"], llm, load_config(), "", None, tmp_path)
     assert len(llm.calls) == 2  # 換會議類型 → 重新整理
 
@@ -128,7 +134,7 @@ def test_summarize_long_meeting_in_parts_and_resume(tmp_path: Path) -> None:
     cfg = load_config()
     cfg["llm"]["max_chars_single_pass"] = 50  # 強制分段
     lines = _lines(90, gap=30)  # 45 分鐘 → 3 段（每 20 分鐘）
-    info = {"title": "工作會議", "meeting_type": "topic"}
+    info = MeetingInfo(title="工作會議", meeting_type="topic")
     failing = FakeLLM([_summary(), _summary(), LLMError("額度不足", fatal=True)])
     with pytest.raises(LLMError):
         summarize(lines, info, [], failing, cfg, "", None, tmp_path)

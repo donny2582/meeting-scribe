@@ -1,4 +1,8 @@
-"""語音範圍拉桿＋試聽播放器（「轉錄」分頁使用）。
+r"""語音範圍拉桿＋試聽播放器（「轉錄」分頁使用）。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/pages.py
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_audio_range.py
 
 - 拉桿：兩端藍色把手設定要轉錄的範圍（範圍外以紅色斜線表示不轉錄）；直線與三角形為播放位置，點一下或拖曳可跳到該處。
 - 播放器：跳到起點、播放／暫停、停止、跳到終點；播放到範圍終點會自動停止，方便確認範圍。
@@ -9,6 +13,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import (
@@ -33,6 +38,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+if TYPE_CHECKING:
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
 MIN_SPAN = 1.0  # 範圍至少 1 秒
 FALLBACK_MS = 5000  # 播放器 5 秒內讀不出長度時改用 ffmpeg
@@ -188,8 +196,8 @@ class AudioRangePicker(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.path: Path | None = None
-        self.player = None
-        self._audio_out = None
+        self.player: QMediaPlayer | None = None  # 第一次需要試聽時才建立（見 _ensure_player）
+        self._audio_out: QAudioOutput | None = None
         self._stop_at_end = True
         self.slider = RangeSlider()
         self.slider.range_changed.connect(self._on_slider_range)
@@ -264,13 +272,14 @@ class AudioRangePicker(QWidget):
             from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
         except ImportError:
             return False
-        self.player = QMediaPlayer(self)
+        player = QMediaPlayer(self)
         self._audio_out = QAudioOutput(self)
-        self.player.setAudioOutput(self._audio_out)
-        self.player.durationChanged.connect(lambda ms: self.set_duration(ms / 1000) if ms > 0 else None)
-        self.player.positionChanged.connect(self._on_position)
-        self.player.playbackStateChanged.connect(self._on_state)
-        self.player.errorOccurred.connect(lambda _e, msg: self._fallback(msg))
+        player.setAudioOutput(self._audio_out)
+        player.durationChanged.connect(lambda ms: self.set_duration(ms / 1000) if ms > 0 else None)
+        player.positionChanged.connect(self._on_position)
+        player.playbackStateChanged.connect(self._on_state)
+        player.errorOccurred.connect(lambda _e, msg: self._fallback(msg))
+        self.player = player
         return True
 
     def load(self, path: Path | None) -> None:
@@ -283,11 +292,15 @@ class AudioRangePicker(QWidget):
             return
         self.status.setText("讀取錄音長度中…")
         self._playable = True
-        if self._ensure_player():
-            self.player.setSource(QUrl.fromLocalFile(str(path)))  # type: ignore[union-attr]
-            # 播放器讀不出長度（例如 amr、wma 等少見格式）時，改用 ffmpeg 讀取
-            QTimer.singleShot(FALLBACK_MS, lambda p=path: p == self.path and self.slider.duration <= 0
-                              and self._fallback("播放器無法讀取這個格式"))
+        if self._ensure_player() and self.player is not None:
+            self.player.setSource(QUrl.fromLocalFile(str(path)))
+
+            def check_duration(p: Path = path) -> None:
+                """播放器讀不出長度（例如 amr、wma 等少見格式）時，改用 ffmpeg 讀取。"""
+                if p == self.path and self.slider.duration <= 0:
+                    self._fallback("播放器無法讀取這個格式")
+
+            QTimer.singleShot(FALLBACK_MS, check_duration)
         else:
             self._fallback("這台電腦無法使用試聽功能")
 

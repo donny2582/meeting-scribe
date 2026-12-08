@@ -1,4 +1,10 @@
-"""詞庫讀取、STT 詞彙、誤寫校正（SPEC 第 8 章）。"""
+r"""詞庫讀取、STT 詞彙、誤寫校正（SPEC 第 8 章）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_glossary.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_glossary.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 from pathlib import Path
 

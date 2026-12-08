@@ -1,4 +1,10 @@
-"""圖形介面（離屏測試，不碰真實的 Windows 認證管理員、網路與 API）。"""
+r"""圖形介面（離屏測試，不碰真實的 Windows 認證管理員、網路與 API）。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_settings_gui.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_settings_gui.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 import os
 import tomllib

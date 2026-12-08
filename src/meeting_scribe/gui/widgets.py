@@ -1,4 +1,9 @@
-"""共用介面元件：說明小字、檔案選擇、語言勾選、執行面板、背景工作。"""
+r"""共用介面元件：說明小字、檔案選擇、語言勾選、執行面板、背景工作。
+
+執行方式：不能單獨執行（只提供函式／類別給其他程式匯入使用）。
+    使用本檔的程式：gui/correction_dialog.py、gui/document_page.py、gui/error_dialog.py、gui/main_window.py 等 7 個檔案
+    測試：.\.venv\Scripts\python.exe -m pytest tests\test_diagnostics.py tests\test_strict_review.py
+"""
 
 from __future__ import annotations
 
@@ -76,10 +81,12 @@ def primary_button(text: str) -> QPushButton:
     return btn
 
 
-def open_path(path: Path) -> None:
-    """用 Windows 預設程式開啟檔案或資料夾（CSV 會用 Excel 開啟）。"""
+def open_path(path: Path | str) -> None:
+    """用 Windows 預設程式開啟檔案或資料夾（CSV 會用 Excel 開啟）；給網址（http…）時用預設瀏覽器開啟。"""
     if os.name == "nt":
         os.startfile(str(path))
+    elif isinstance(path, str) and path.startswith(("http://", "https://")):
+        QDesktopServices.openUrl(QUrl(path))
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 

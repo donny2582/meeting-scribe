@@ -1,4 +1,10 @@
-"""中斷續跑：轉錄結果、分段結果、AI 在地化批次都會保存，重試時不重複計費。"""
+r"""中斷續跑：轉錄結果、分段結果、AI 在地化批次都會保存，重試時不重複計費。
+
+執行方式：
+    只跑本檔的測試：.\.venv\Scripts\python.exe -m pytest tests\test_resume.py
+    只跑其中一個：  .\.venv\Scripts\python.exe -m pytest tests\test_resume.py -k 測試函式名稱
+    執行全部測試：  .\.venv\Scripts\python.exe -m pytest
+"""
 
 from pathlib import Path
 from typing import Any
@@ -7,6 +13,7 @@ import pytest
 
 from meeting_scribe import checkpoint, tasks
 from meeting_scribe.config import load_config
+from meeting_scribe.config_types import OpenAISttConfig, SttConfig
 from meeting_scribe.llm.base import LLMClient, LLMError
 from meeting_scribe.models import RawSegment, SttResult
 from meeting_scribe.postprocess.lang_detect import LanguageRegistry
@@ -15,7 +22,7 @@ from meeting_scribe.stt.base import SttEngine, SttError
 
 
 # ---- 分段轉錄 ----
-class ChunkEngine(SttEngine):
+class ChunkEngine(SttEngine[OpenAISttConfig]):
     """每段回傳一個片段；fail_at 指定第幾段（從 0 起算）拋出餘額不足。"""
 
     name = "openai"
@@ -25,6 +32,9 @@ class ChunkEngine(SttEngine):
         self.fail_at = fail_at
         self.sent: list[int] = []
         self.sent_done: set[int] = set()
+
+    def _section(self, stt: SttConfig) -> OpenAISttConfig:
+        return stt.get("openai", {})
 
     def version(self) -> str:
         return "fake"
