@@ -367,7 +367,7 @@ class RunPanel(QWidget):
         """要求取消；會在目前步驟完成後停止。"""
         self._cancel.set()
         self.cancel_button.setEnabled(False)
-        self.status.setText("取消中（等目前的步驟完成）…")
+        self.status.setText("取消中…（等目前的步驟停下來；上傳錄音或等 AI 回應時可能要幾分鐘，畫面可以繼續操作）")
 
     def _on_progress(self, pct: float, msg: str) -> None:
         if pct > 0:

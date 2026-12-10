@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, TypedDict, cast
 
-from meeting_scribe.config import assets_dir
+from meeting_scribe.config import assets_dir, key_problem
 from meeting_scribe.config_types import AppConfig
 
 if TYPE_CHECKING:  # 只給型別檢查用，執行時在函式裡才載入（加快啟動）
@@ -147,6 +147,9 @@ def fetch_models(kind: str, key: str, cfg: AppConfig) -> list[ModelOption]:
     """用官方「列出模型」API 取得目前可用的模型（比抓網頁穩定，廠商改版網頁也不受影響）。"""
     import httpx
 
+    problem = key_problem(key)
+    if problem:
+        raise FetchError(problem)
     try:
         if kind == "anthropic":
             import anthropic

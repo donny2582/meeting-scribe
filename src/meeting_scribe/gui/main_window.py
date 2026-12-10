@@ -19,6 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QCloseEvent, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,7 +42,7 @@ from meeting_scribe.gui.icon import make_pixmap
 from meeting_scribe.gui.pages import BenchmarkPage, GlossaryPage, TranscribePage
 from meeting_scribe.gui.settings import KeysPage
 from meeting_scribe.gui.version_page import VersionPage
-from meeting_scribe.gui.widgets import APP_STYLE, open_path, primary_button
+from meeting_scribe.gui.widgets import APP_STYLE, RunPanel, open_path, primary_button
 from meeting_scribe.postprocess.lang_detect import LanguageRegistry
 
 STAGE_TEXT = "Author: Xiang-Yun"
@@ -58,6 +59,8 @@ SAVE_TIP = "儲存程式設定（Ctrl+S）\n\n" + SAVE_DETAIL
 
 class MainWindow(QMainWindow):
     """MeetingScribe 主視窗。"""
+
+    _shortcut_done = Signal(object, str)  # 背景建立桌面捷徑完成：(捷徑路徑或 None, 錯誤訊息)
 
     def __init__(self, secret_store: dict[str, Any] | None = None) -> None:
         super().__init__()
@@ -127,6 +130,9 @@ class MainWindow(QMainWindow):
             b.setToolTip(tip)
             b.clicked.connect(fn)
             bottom.addWidget(b)
+            if fn == self._make_shortcut:
+                self._shortcut_button = b
+        self._shortcut_done.connect(self._shortcut_finished)
         bottom.addStretch(1)
         quit_button = QPushButton("結束")
         quit_button.clicked.connect(self.close)
@@ -288,14 +294,34 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("修改設定檔後，請重新開啟程式套用。", 8000)
 
     def _make_shortcut(self) -> None:
+        """在背景建立桌面捷徑（要啟動 PowerShell，可能要幾秒；放在主執行緒會讓視窗卡住）。"""
+        import threading
+
         from meeting_scribe.gui.shortcut import create_desktop_shortcut
 
-        try:
-            link = create_desktop_shortcut()
-        except (OSError, RuntimeError) as exc:
-            QMessageBox.warning(self, "建立桌面捷徑", f"建立失敗：{exc}")
-            return
-        QMessageBox.information(self, "建立桌面捷徑", f"已在桌面建立捷徑：\n{link}")
+        self._shortcut_button.setEnabled(False)
+        self._shortcut_button.setText("建立中…")
+        signal = self._shortcut_done  # 執行緒自己持有訊號：視窗關閉後仍可安全結束
+
+        def work() -> None:
+            try:
+                result: tuple[object, str] = (create_desktop_shortcut(), "")
+            except Exception as exc:  # noqa: BLE001 - 任何錯誤都要回報，不能停在「建立中」
+                result = (None, str(exc) or type(exc).__name__)
+            try:
+                signal.emit(*result)
+            except RuntimeError:  # 視窗已經關閉
+                pass
+
+        threading.Thread(target=work, daemon=True, name="建立桌面捷徑").start()
+
+    def _shortcut_finished(self, link: object, error: str) -> None:
+        self._shortcut_button.setEnabled(True)
+        self._shortcut_button.setText("建立桌面捷徑")
+        if link is None:
+            QMessageBox.warning(self, "建立桌面捷徑", f"建立失敗：{error}")
+        else:
+            QMessageBox.information(self, "建立桌面捷徑", f"已在桌面建立捷徑：\n{link}")
 
     def _report_problem(self) -> None:
         from meeting_scribe.gui.error_dialog import show_report_created
@@ -328,15 +354,29 @@ class MainWindow(QMainWindow):
         for b in (self.transcribe.run_button, self.benchmark.run_button, self.benchmark.draft_button):
             b.setEnabled(not busy)
 
+    def _running_panels(self) -> list[tuple[str, RunPanel]]:
+        """所有分頁中正在執行的工作（分頁名稱, 執行面板）；關閉視窗前用來提醒。"""
+        pages: list[tuple[str, RunPanel]] = [
+            ("轉錄", self.transcribe.panel), ("引擎評估", self.benchmark.panel),
+            ("產出文件", self.document.panel), ("版本", self.version.panel),
+        ]
+        return [(name, panel) for name, panel in pages if panel.running]
+
     def closeEvent(self, event: QCloseEvent) -> None:
-        """關閉前：提醒執行中的工作與尚未儲存的金鑰。"""
-        if self.busy():
-            answer = QMessageBox.question(self, "結束", "工作還在執行，確定要結束嗎？（已完成的部分會保留）")
+        """關閉前：提醒執行中的工作（含產出文件、AI 校正、下載更新）與尚未儲存的金鑰。"""
+        running = self._running_panels()
+        if running:
+            names = "、".join(f"「{name}」" for name, _ in running)
+            answer = QMessageBox.question(
+                self, "結束",
+                f"{names}分頁的工作還在執行，確定要結束嗎？\n"
+                "（已完成的部分會保留；正在寫入的 Word 檔可能不完整，下次請重新產出）",
+            )
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-            self.transcribe.panel.cancel()
-            self.benchmark.panel.cancel()
+            for _, panel in running:
+                panel.cancel()
         if self.keys.pending():
             answer = QMessageBox.question(
                 self, "尚未儲存", "有輸入的金鑰尚未儲存，要先儲存嗎？",

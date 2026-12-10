@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +41,18 @@ _NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 class AudioError(Exception):
     """音訊檔無法處理（損毀、格式不支援、找不到 ffmpeg 等）。"""
+
+
+class AudioCancelled(Exception):
+    """使用者在 ffmpeg 處理途中取消（tasks 收到後轉成 Cancelled）。"""
+
+
+# ffmpeg 每種工作的時間上限（秒）：避免 ffmpeg 卡住時程式永遠等下去。
+# 都遠大於正常所需（3 小時錄音轉檔約 1～3 分鐘），只用來擋「卡住」的情況。
+PROBE_TIMEOUT = 120.0        # 讀取檔頭資訊（長度、有沒有聲音）
+DECODE_TIMEOUT = 1800.0      # 檔頭沒有長度時，整段解碼量測長度
+CONVERT_TIMEOUT = 3600.0     # 前處理：轉成 16kHz FLAC＋音量正規化
+CHUNK_TIMEOUT = 900.0        # 切出一段（長錄音分段上傳）
 
 
 @dataclass
@@ -87,15 +100,38 @@ def _winget_locations() -> list[Path]:
     return found
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW, check=False)
+def _run(cmd: list[str], timeout: float, cancel: Callable[[], bool] | None = None) -> subprocess.CompletedProcess[bytes]:
+    """執行 ffmpeg 並等它結束；超過 timeout 秒或使用者取消時立刻結束 ffmpeg。
+
+    每 0.5 秒檢查一次取消；communicate 會持續讀取輸出，不會因為輸出太多塞住而卡住。
+    超過時間上限丟出 AudioError，取消丟出 AudioCancelled。
+    """
+    import time
+
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=_NO_WINDOW)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            out, err = proc.communicate(timeout=0.5)
+            return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            pass
+        cancelled = bool(cancel and cancel())
+        if cancelled or time.monotonic() > deadline:
+            proc.kill()
+            proc.communicate()
+            if cancelled:
+                raise AudioCancelled("已取消")
+            raise AudioError(f"ffmpeg 超過 {int(timeout // 60)} 分鐘沒有完成，已停止。"
+                             "請確認錄音檔可以正常播放，或把檔案複製到本機磁碟後再試一次。")
 
 
-def probe_duration(path: Path, ffmpeg: Path) -> float:
+def probe_duration(path: Path, ffmpeg: Path, cancel: Callable[[], bool] | None = None) -> float:
     """以 ffmpeg 讀取音訊長度（秒）；檔案沒有聲音、讀不到或長度為 0 時拋出 AudioError。"""
     if not path.is_file():
         raise AudioError(f"找不到檔案：{path}")
-    proc = _run([str(ffmpeg), "-hide_banner", "-i", str(path)])
+    proc = _run([str(ffmpeg), "-hide_banner", "-nostdin", "-i", str(path)], PROBE_TIMEOUT, cancel)
     info = proc.stderr.decode("utf-8", errors="replace")
     if "Input #0" not in info:
         raise AudioError(f"無法讀取「{path.name}」：檔案可能已損毀，或不是錄音檔（ffmpeg 無法辨識這個格式）。\n"
@@ -107,7 +143,7 @@ def probe_duration(path: Path, ffmpeg: Path) -> float:
         h, mi, s = m.groups()
         duration = int(h) * 3600 + int(mi) * 60 + float(s)
     else:  # 有些格式（例如串流錄下的 aac）檔頭沒有長度：整段讀過一次來量測
-        duration = _measure_by_decoding(path, ffmpeg)
+        duration = _measure_by_decoding(path, ffmpeg, cancel)
     if duration <= 0:
         raise AudioError(f"「{path.name}」的長度是 0 秒，可能是空白或損毀的錄音檔。")
     return duration
@@ -116,9 +152,10 @@ def probe_duration(path: Path, ffmpeg: Path) -> float:
 _TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
 
 
-def _measure_by_decoding(path: Path, ffmpeg: Path) -> float:
+def _measure_by_decoding(path: Path, ffmpeg: Path, cancel: Callable[[], bool] | None = None) -> float:
     """檔頭沒有長度資訊時，解碼整段音訊（不輸出檔案）取得長度。"""
-    proc = _run([str(ffmpeg), "-hide_banner", "-nostdin", "-i", str(path), "-map", "0:a:0", "-f", "null", "-"])
+    proc = _run([str(ffmpeg), "-hide_banner", "-nostdin", "-i", str(path), "-map", "0:a:0", "-f", "null", "-"],
+                DECODE_TIMEOUT, cancel)
     times = _TIME_RE.findall(proc.stderr.decode("utf-8", errors="replace"))
     if not times:
         raise AudioError(f"無法讀取「{path.name}」的長度，檔案可能已損毀。")
@@ -127,13 +164,15 @@ def _measure_by_decoding(path: Path, ffmpeg: Path) -> float:
 
 
 def preprocess_audio(src: Path, dst: Path, ffmpeg: Path, normalize: bool = True,
-                     clip: tuple[float, float] | None = None) -> AudioInfo:
+                     clip: tuple[float, float] | None = None,
+                     cancel: Callable[[], bool] | None = None) -> AudioInfo:
     """把錄音檔轉成 16kHz 單聲道 FLAC，並做音量正規化。
 
     clip＝（起點秒, 終點秒）時只擷取這一段（「轉錄」分頁的語音範圍）。
+    cancel：使用者按「取消」時回傳 True，ffmpeg 會立刻停止（丟出 AudioCancelled）。
     """
     # 不以副檔名限制：交給 ffmpeg 判斷（aac、wma、amr、影片…都可以），有音軌就能轉錄；損毀或沒有聲音時不送雲端
-    probe_duration(src, ffmpeg)
+    probe_duration(src, ffmpeg, cancel)
     dst.parent.mkdir(parents=True, exist_ok=True)
     cmd = [str(ffmpeg), "-hide_banner", "-nostdin", "-y"]
     if clip:
@@ -146,11 +185,11 @@ def preprocess_audio(src: Path, dst: Path, ffmpeg: Path, normalize: bool = True,
         cmd += ["-af", "loudnorm=I=-18:TP=-2:LRA=11"]
     cmd += ["-c:a", "flac", str(dst)]
     log.info("前處理開始：%s", src.suffix)
-    proc = _run(cmd)
+    proc = _run(cmd, CONVERT_TIMEOUT, cancel)
     if proc.returncode != 0 or not dst.is_file():
         tail = proc.stderr.decode("utf-8", errors="replace")[-500:]
         raise AudioError(f"「{src.name}」轉檔失敗（ffmpeg）：{tail}")
-    return AudioInfo(dst, probe_duration(dst, ffmpeg), dst.stat().st_size)
+    return AudioInfo(dst, probe_duration(dst, ffmpeg, cancel), dst.stat().st_size)
 
 
 def export_chunk(
@@ -168,7 +207,7 @@ def export_chunk(
     else:
         cmd += ["-c:a", "flac"]
     cmd.append(str(dst))
-    proc = _run(cmd)
+    proc = _run(cmd, CHUNK_TIMEOUT)
     if proc.returncode != 0 or not dst.is_file():
         tail = proc.stderr.decode("utf-8", errors="replace")[-500:]
         raise AudioError(f"切段失敗：{tail}")

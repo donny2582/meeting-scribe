@@ -94,6 +94,13 @@ def test_range_picker_falls_back_to_ffmpeg_when_player_unavailable(tmp_path: Pat
     w = AudioRangePicker()
     monkeypatch.setattr(w, "_ensure_player", lambda: False)  # 模擬播放器無法使用這個格式
     w.load(src)
+    assert "讀取錄音長度中" in w.status.text()  # 在背景讀取，畫面不會卡住
+    import time
+
+    deadline = time.monotonic() + 30
+    while w.slider.duration <= 0 and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.05)
     assert 3.5 < w.slider.duration < 4.5  # 改用 ffmpeg 讀出長度
     assert not w.play_button.isEnabled() and w.start_edit.isEnabled()  # 不能試聽，但可以設定範圍
     assert "無法試聽" in w.status.text() and "可以轉錄" in w.status.text()

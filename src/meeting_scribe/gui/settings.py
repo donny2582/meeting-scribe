@@ -65,6 +65,9 @@ KEY_HELP = {
 def check_key(name: str, key: str, cfg: AppConfig) -> tuple[bool, str]:
     """以最小的唯讀請求確認金鑰是否有效，回傳（是否成功, 說明）。"""
     stt = cfg.get("stt", {})
+    problem = app_config.key_problem(key)
+    if problem:
+        return False, problem
     try:
         if name == "openai_api_key":
             base = stt.get("openai", {}).get("base_url", "https://api.openai.com/v1").rstrip("/")
@@ -95,6 +98,8 @@ def check_key(name: str, key: str, cfg: AppConfig) -> tuple[bool, str]:
             return False, "未知的金鑰"
     except httpx.HTTPError as exc:
         return False, f"無法連線：{type(exc).__name__}"
+    except Exception as exc:  # noqa: BLE001 - 任何錯誤都要回報，不能讓按鈕停在「測試中…」
+        return False, f"無法測試：{type(exc).__name__}"
     if resp.status_code == 200:
         return True, "連線成功，金鑰有效"
     if resp.status_code in (401, 403):
@@ -391,13 +396,21 @@ class KeysPage(QWidget):
             btn.setText("查詢中…")
         cfg = self._cfg_provider()
 
+        signals = self._fetch_signals  # 執行緒自己持有訊號物件：視窗關閉後仍可安全結束
+
         def work() -> None:
+            found: list[models_catalog.ModelOption] | None = None
+            error = ""
             try:
                 found = models_catalog.fetch_models(kind, key, cfg)
             except models_catalog.FetchError as exc:
-                self._fetch_signals.done.emit(kind, None, str(exc))
-            else:
-                self._fetch_signals.done.emit(kind, found, "")
+                error = str(exc)
+            except Exception as exc:  # noqa: BLE001 - 任何錯誤都要回報，不能讓按鈕停在「查詢中…」
+                error = f"無法取得模型清單：{type(exc).__name__}"
+            try:
+                signals.done.emit(kind, found, error)
+            except RuntimeError:  # 視窗已經關閉
+                pass
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -543,6 +556,11 @@ class KeysPage(QWidget):
             if not quiet:
                 QMessageBox.information(self, "儲存金鑰", "請先貼上金鑰。")
             return False
+        problem = app_config.key_problem(value)
+        if problem:
+            if not quiet:
+                QMessageBox.warning(self, "儲存金鑰", problem)
+            return False
         try:
             self._set(editor.name, value)
         except Exception as exc:  # noqa: BLE001 - 顯示給使用者
@@ -580,9 +598,14 @@ class KeysPage(QWidget):
         editor.test.setEnabled(False)
         editor.test.setText("測試中…")
 
+        signals = self._signals  # 執行緒自己持有訊號物件：視窗關閉後仍可安全結束
+
         def work() -> None:
             ok, msg = check_key(editor.name, key, cfg)
-            self._signals.done.emit(editor, ok, msg)
+            try:
+                signals.done.emit(editor, ok, msg)
+            except RuntimeError:  # 視窗已經關閉：不需要顯示結果
+                pass
 
         threading.Thread(target=work, daemon=True).start()
 

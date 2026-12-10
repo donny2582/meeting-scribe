@@ -195,6 +195,19 @@ def get_secret(name: str) -> str | None:
         return None
 
 
+def key_problem(key: str) -> str | None:
+    """檢查金鑰格式：含有中文、全形字或空白時回傳中文說明，正常回傳 None。
+
+    金鑰一律是英數字與少數符號；複製時多帶到全形空白或中文，送出請求時會發生
+    UnicodeEncodeError（「測試連線」會停在「測試中…」）。在儲存與送出前先擋下來。
+    """
+    bad = sorted({ch for ch in key if not ch.isascii() or ch.isspace()})
+    if not bad:
+        return None
+    shown = "、".join("空白" if ch.isspace() else ch for ch in bad[:5])
+    return f"金鑰含有不正確的字元（{shown}），請重新從服務網站複製，只貼上金鑰本身。"
+
+
 def set_secret(name: str, value: str) -> None:
     """把金鑰存入 Windows 認證管理員。"""
     import keyring

@@ -192,6 +192,7 @@ class AudioRangePicker(QWidget):
     """語音範圍設定＋試聽播放器。"""
 
     range_changed = Signal(float, float)
+    _probed = Signal(object, object, str)  # 背景讀取長度完成：(檔案, 長度或 None, 原因或錯誤訊息)
 
     def __init__(self) -> None:
         super().__init__()
@@ -263,6 +264,7 @@ class AudioRangePicker(QWidget):
         lay.addLayout(edits)
         lay.addWidget(self.status)
         self._set_ready(False)
+        self._probed.connect(self._on_probed)
 
     # ---- 載入 ----
     def _ensure_player(self) -> bool:
@@ -305,23 +307,55 @@ class AudioRangePicker(QWidget):
             self._fallback("這台電腦無法使用試聽功能")
 
     def _fallback(self, reason: str) -> None:
-        """無法試聽時：用 ffmpeg 讀取長度，仍可設定範圍並轉錄（只是不能播放）。"""
+        """無法試聽時：用 ffmpeg 讀取長度，仍可設定範圍並轉錄（只是不能播放）。
+
+        讀取長度在背景執行緒進行：檔頭沒有長度的檔案要整段解碼，或檔案在網路磁碟上時
+        可能要好幾秒到幾分鐘，放在主執行緒會讓整個視窗「沒有回應」。
+        """
+        import threading
+
         path = self.path
         if path is None or not path.is_file():
             return
         self._playable = False
         self.stop()
-        if self.slider.duration <= 0:
+        for w in (self.play_button, self.stop_button):
+            w.setEnabled(False)
+        if self.slider.duration > 0:
+            self._show_unplayable(reason)
+            return
+        self.status.setText("讀取錄音長度中…（這個格式無法試聽，改用 ffmpeg 讀取）")
+        signal = self._probed  # 執行緒自己持有訊號：視窗關閉後仍可安全結束
+
+        def work() -> None:
             from meeting_scribe.audio.preprocess import AudioError, find_ffmpeg, probe_duration
 
             try:
-                duration = probe_duration(path, find_ffmpeg())
+                result: tuple[float | None, str] = (probe_duration(path, find_ffmpeg()), reason)
             except AudioError as exc:
-                self.status.setText(str(exc).splitlines()[0])
-                return
-            self.set_duration(duration)
+                result = (None, str(exc).splitlines()[0])
+            except Exception as exc:  # noqa: BLE001 - 任何錯誤都要回報，不能停在「讀取中」
+                result = (None, f"無法讀取錄音長度：{type(exc).__name__}")
+            try:
+                signal.emit(path, *result)
+            except RuntimeError:  # 視窗已經關閉
+                pass
+
+        threading.Thread(target=work, daemon=True, name="讀取錄音長度").start()
+
+    def _on_probed(self, path: Path, duration: float | None, message: str) -> None:
+        """背景讀取長度完成（在主執行緒執行）；使用者已經換了別的檔案時忽略。"""
+        if path != self.path:
+            return
+        if duration is None:
+            self.status.setText(message)
+            return
+        self.set_duration(duration)
         for w in (self.play_button, self.stop_button):
             w.setEnabled(False)
+        self._show_unplayable(message)
+
+    def _show_unplayable(self, reason: str) -> None:
         self.status.setText(f"這個格式無法試聽（{reason}），但可以轉錄；拖曳藍色把手或輸入時間設定範圍。")
 
     def set_duration(self, duration: float) -> None:

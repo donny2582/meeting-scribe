@@ -54,10 +54,14 @@ def create_desktop_shortcut() -> Path:
     link = _desktop() / f"{SHORTCUT_NAME}.lnk"
     env = dict(os.environ, MS_LNK=str(link), MS_TARGET=str(target), MS_ARGS=args, MS_CWD=str(cwd),
                MS_ICON=f"{icon},0", MS_DESC="會議錄音轉逐字稿與會議紀錄")
-    proc = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PS_SCRIPT],
-        env=env, capture_output=True, creationflags=0x08000000, check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PS_SCRIPT],
+            env=env, capture_output=True, creationflags=0x08000000, check=False,
+            timeout=60,  # PowerShell 卡住時最多等 1 分鐘
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("PowerShell 超過 1 分鐘沒有回應，請稍後再試") from exc
     if proc.returncode != 0 or not link.exists():
         raise RuntimeError(proc.stderr.decode("utf-8", errors="replace")[-300:] or "PowerShell 執行失敗")
     return link

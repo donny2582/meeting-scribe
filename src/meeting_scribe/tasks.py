@@ -28,7 +28,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from meeting_scribe.audio.preprocess import find_ffmpeg, preprocess_audio
+from meeting_scribe.audio.preprocess import AudioCancelled, find_ffmpeg, preprocess_audio
 from meeting_scribe.config import ENGINE_KEYS, engine_config, get_secret, user_glossary_dir
 from meeting_scribe.config_types import AppConfig
 from meeting_scribe.models import RawSegment, SttResult
@@ -250,7 +250,11 @@ def transcribe_audio(
         span = f"（{format_hms(clip[0])}–{format_hms(clip[1])}）" if clip else ""
         report(0, f"音訊前處理中：{audio.name}{span}")
         tmp = flac.with_suffix(".tmp.flac")
-        preprocess_audio(audio, tmp, ffmpeg, clip=clip)
+        try:
+            preprocess_audio(audio, tmp, ffmpeg, clip=clip, cancel=cancel)
+        except AudioCancelled:  # 轉檔途中按取消：ffmpeg 已立刻停止
+            tmp.unlink(missing_ok=True)
+            raise Cancelled("已取消") from None
         tmp.replace(flac)
 
     # 5. 語音轉文字

@@ -125,7 +125,7 @@ def test_preprocess_uses_clip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         stderr = (b"Input #0, mov,mp4,m4a, from \x27a.m4a\x27:\n  Duration: 00:00:10.00, start: 0.000000\n"
                   b"  Stream #0:0[0x1](und): Audio: aac (LC), 44100 Hz, stereo\n")  # 實際 ffmpeg 的輸出格式
 
-    def run(cmd: list[str]) -> Proc:
+    def run(cmd: list[str], timeout: float, cancel: object = None) -> Proc:
         cmds.append(cmd)
         if cmd[-1].endswith(".flac"):
             Path(cmd[-1]).write_bytes(b"f")
@@ -158,7 +158,7 @@ def test_transcribe_with_clip_offsets_timecodes(tmp_path: Path, monkeypatch: pyt
 
     monkeypatch.setattr(tasks, "find_ffmpeg", lambda cfg: Path("ffmpeg"))
     monkeypatch.setattr(tasks, "preprocess_audio",
-                        lambda src, dst, ff, clip=None: clips.append(clip) or dst.write_bytes(b"f"))
+                        lambda src, dst, ff, clip=None, cancel=None: clips.append(clip) or dst.write_bytes(b"f"))
     monkeypatch.setattr(tasks, "create_engine", lambda name, cfg, ff: FakeEngine())
     out = tasks.run_transcribe_job("soniox", audio, ["zh"], [], load_config(), LanguageRegistry.load(),
                                    tmp_path / "out", clip=(600.0, 4800.0))

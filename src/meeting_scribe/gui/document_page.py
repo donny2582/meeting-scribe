@@ -151,10 +151,8 @@ class DocumentPage(QWidget):
         if restore_header is not None:
             restore_header.setToolTip("AI 校正後可以使用：勾選＝這一列的講者回到逐字稿草稿的講者；取消勾選＝回到 AI 校正後的講者")
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self._auto_width(True)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -485,34 +483,21 @@ class DocumentPage(QWidget):
         combo.setCurrentText(value)
         combo.blockSignals(False)
 
-    def _fill_table(self) -> None:
-        assert self.doc is not None
-        self._loading = True
-        self.table.blockSignals(True)
-        self.table.setRowCount(len(self.doc.segments))
-        for row, seg in enumerate(self.doc.segments):
-            stamp = _hms(seg.start) if self.doc.has_timecodes else "—"
-            t = QTableWidgetItem(stamp)
-            t.setFlags(t.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            name = self.doc.display_name(seg.speaker) + ("（疑似）" if seg.speaker_uncertain else "")
-            speaker_item, text_item = QTableWidgetItem(name), QTableWidgetItem(seg.text)
-            self.table.setItem(row, 0, t)
-            self.table.setItem(row, 1, speaker_item)
-            self.table.setItem(row, 2, text_item)
-            self.table.setItem(row, 3, self._restore_item(row))
-            self._paint_row(row, t, speaker_item, text_item)
-        self.table.blockSignals(False)
-        self.table.resizeRowsToContents()
-        speakers = self.doc.speakers()
-        self.count_label.setText(f"共 {len(self.doc.segments)} 段、{len(speakers)} 位講者")
-        self._loading = False
+    def _auto_width(self, on: bool) -> None:
+        """開關「時間碼」「講者」「還原講者」三欄的自動欄寬。
 
-    def _refresh_row(self, row: int) -> None:
-        """只重畫一列（文字、講者、還原講者勾選框、顏色）。"""
+        自動欄寬（ResizeToContents）每放一格就重量整欄所有列的寬度：大型會議（2,400 段）
+        填整張表要 70 秒以上、畫面「沒有回應」。所以填表時先關掉，填完再打開，只量一次（約 0.1 秒）。
+        """
+        mode = QHeaderView.ResizeMode.ResizeToContents if on else QHeaderView.ResizeMode.Interactive
+        header = self.table.horizontalHeader()
+        for col in (0, 1, 3):
+            header.setSectionResizeMode(col, mode)
+
+    def _set_row_items(self, row: int) -> None:
+        """放入一列的四格（時間碼、講者、內容、還原講者）並上色；呼叫前要先關掉訊號與自動欄寬。"""
         assert self.doc is not None
         seg = self.doc.segments[row]
-        self._loading = True
-        self.table.blockSignals(True)
         stamp = QTableWidgetItem(_hms(seg.start) if self.doc.has_timecodes else "—")
         stamp.setFlags(stamp.flags() & ~Qt.ItemFlag.ItemIsEditable)
         name = self.doc.display_name(seg.speaker) + ("（疑似）" if seg.speaker_uncertain else "")
@@ -522,9 +507,42 @@ class DocumentPage(QWidget):
         self.table.setItem(row, 2, text_item)
         self.table.setItem(row, 3, self._restore_item(row))
         self._paint_row(row, stamp, speaker_item, text_item)
-        self.table.blockSignals(False)
+
+    def _update_count(self) -> None:
+        """更新表格右下角的段數與講者人數。"""
+        assert self.doc is not None
+        self.count_label.setText(f"共 {len(self.doc.segments)} 段、{len(self.doc.speakers())} 位講者")
+
+    def _fill_table(self) -> None:
+        """重畫整張表（講者命名、合併、復原等會影響很多列的操作才用；只改一列請用 _refresh_row）。"""
+        assert self.doc is not None
+        self._loading = True
+        self.table.blockSignals(True)
+        self._auto_width(False)
+        try:
+            self.table.setRowCount(len(self.doc.segments))
+            for row in range(len(self.doc.segments)):
+                self._set_row_items(row)
+        finally:
+            self._auto_width(True)
+            self.table.blockSignals(False)
+            self._loading = False
+        self.table.resizeRowsToContents()
+        self._update_count()
+
+    def _refresh_row(self, row: int) -> None:
+        """只重畫一列（文字、講者、還原講者勾選框、顏色）。"""
+        assert self.doc is not None
+        self._loading = True
+        self.table.blockSignals(True)
+        self._auto_width(False)
+        try:
+            self._set_row_items(row)
+        finally:
+            self._auto_width(True)
+            self.table.blockSignals(False)
+            self._loading = False
         self.table.resizeRowToContents(row)
-        self._loading = False
 
     def _restore_item(self, row: int) -> QTableWidgetItem:
         """「還原講者」勾選框：只有 AI 改過講者的列可以勾。"""
@@ -614,7 +632,8 @@ class DocumentPage(QWidget):
             self.history.record(self.doc, f"{stamp} {'還原講者' if on else '取消還原講者'}")
             ai_review.set_restored(self.doc, row, on)
             self._dirty = True
-            self._fill_table()
+            self._refresh_row(row)  # 只影響這一列（大型會議重畫整張表會卡）
+            self._update_count()
             self._update_history_buttons()
             return
         text = item.text().strip()
@@ -635,7 +654,8 @@ class DocumentPage(QWidget):
             self.history.record(self.doc, f"把 {stamp} 的講者改成「{name}」")  # 改單一片段的講者
             self.doc.segments[row] = seg.model_copy(update={"speaker": speaker, "speaker_uncertain": False})
             self.doc.mark_manual(row, 1)
-            self._fill_table()
+            self._refresh_row(row)  # 只改這一段的講者：只重畫這一列
+            self._update_count()
         else:
             return
         self.doc.edited = True
