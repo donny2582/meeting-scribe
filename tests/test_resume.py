@@ -145,6 +145,7 @@ def _result(n: int = 4) -> SttResult:
 def test_localize_saves_each_batch_and_resumes(tmp_path: Path) -> None:
     cfg = load_config()
     cfg["llm"]["localize_batch_chars"] = 70  # 每批 1 段
+    cfg["llm"]["concurrency"] = 1  # 一批一批送，才能確定「第 3 次呼叫失敗時已完成 2 批」（同時送出另見 test_parallel.py）
     ckpt = tmp_path / "localize.json"
     with pytest.raises(LLMError):
         localize_result(_result(), BatchLLM(fail_on_call=3), cfg, checkpoint_file=ckpt)
@@ -162,6 +163,7 @@ def test_localize_saves_each_batch_and_resumes(tmp_path: Path) -> None:
 def test_localize_if_possible_keeps_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = load_config()
     cfg["llm"]["localize_batch_chars"] = 70
+    cfg["llm"]["concurrency"] = 1  # 一批一批送（同時送出另見 test_parallel.py）
     monkeypatch.setattr(tasks, "get_secret", lambda n: "sk-ant-test")
     monkeypatch.setattr("meeting_scribe.llm.create_llm", lambda cfg: BatchLLM(fail_on_call=2))
     messages: list[str] = []

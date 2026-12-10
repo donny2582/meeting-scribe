@@ -31,6 +31,7 @@ from pydantic import BaseModel, ValidationError
 
 from meeting_scribe.json_types import JsonObject, JsonValue, as_object
 from meeting_scribe.llm.base import LLMClient, LLMError
+from meeting_scribe.llm.parallel import run_batches
 from meeting_scribe.postprocess.glossary import GlossaryEntry
 
 if TYPE_CHECKING:
@@ -397,8 +398,13 @@ def suggest_fixes(
     lines: list[tuple[int, str, str, str]], info: MeetingInfo, speakers: list[str],
     entries: list[GlossaryEntry], reference: str, llm: LLMClient | None, max_chars: int = 2500,
     progress: ProgressFn | None = None, checkpoint_file: Path | None = None, result: Suggestions | None = None,
+    workers: int = 1,
 ) -> Suggestions:
-    """文字校正建議。lines＝[(片段位置, 時間碼, 講者名稱, 文字)]；llm 為 None 時只用詞庫規則。"""
+    """文字校正建議。lines＝[(片段位置, 時間碼, 講者名稱, 文字)]；llm 為 None 時只用詞庫規則。
+
+    workers：同時送出的批數（``[llm] concurrency``）。每批的「前文」是上一批送出的原文，
+    與 AI 的回應無關，所以各批可以同時送出；結果仍依批次順序處理，與一批一批送完全相同。
+    """
     result = result or Suggestions()
     rule_text: dict[int, str] = {}
     rule_reason: dict[int, list[str]] = {}
@@ -416,41 +422,69 @@ def suggest_fixes(
         by_idx = {idx: (stamp, spk) for idx, stamp, spk, _ in lines}
         batches = _batches([(idx, rule_text[idx]) for idx, *_ in lines if rule_text[idx].strip()], max_chars)
         model = llm.model_for(TASK)
-        prev: list[tuple[int, str]] = []
-        for n, batch in enumerate(batches, start=1):
-            def fmt(item: tuple[int, str]) -> str:
-                stamp, spk = by_idx[item[0]]
-                return f"{_sid(item[0])} [{stamp}] {spk}：{item[1]}"
 
+        def fmt(item: tuple[int, str]) -> str:
+            stamp, spk = by_idx[item[0]]
+            return f"{_sid(item[0])} [{stamp}] {spk}：{item[1]}"
+
+        replies: dict[int, list[FixItem] | None] = {}  # 批次編號 → AI 建議（None＝這批回應無法使用）
+        todo: list[tuple[int, str, str]] = []  # (批次編號, 暫存鍵, 送出的內容)
+        for n, batch in enumerate(batches, start=1):
+            prev = batches[n - 2] if n > 1 else []  # 前文＝上一批送出的原文
             key = _key(PROMPT_VERSION, model, context, reference, [fmt(i) for i in prev[-3:]], [fmt(i) for i in batch])
             log.debug("語意校正第 %d/%d 批：%d 段、%d 字、%s", n, len(batches), len(batch),
                       sum(len(t) for _, t in batch), "沿用暫存" if key in saved else "呼叫 AI")
             cached = _parse(FixReply, {"items": saved[key]}) if key in saved else None
             if cached is not None:
-                items = cached.items
+                replies[n] = cached.items
                 result.reused += 1
-            else:
-                if progress:
-                    progress(100.0 * (n - 1) / len(batches), f"AI 語意校正中（第 {n}/{len(batches)} 批）")
-                user = (context + "\n\n"
-                        + ("前文（只供參考，不要回傳）：\n" + "\n".join(fmt(i) for i in prev[-3:]) + "\n\n" if prev else "")
-                        + "請校對以下片段：\n" + "\n".join(fmt(i) for i in batch))
-                try:
-                    data = llm.complete_json(system, user, FIX_SCHEMA, task=TASK)
-                    reply = _parse(FixReply, data)
-                    if reply is None:
-                        raise LLMError("回傳的格式與要求不符")
-                except LLMError as exc:
-                    if exc.fatal:
-                        raise
-                    log.warning("語意校正第 %d 批失敗，略過：%s", n, exc)
-                    result.notes.append(f"第 {n} 批 AI 回應無法使用，已略過")
-                    prev = batch
-                    continue
-                items = reply.items
+                continue
+            user = (context + "\n\n"
+                    + ("前文（只供參考，不要回傳）：\n" + "\n".join(fmt(i) for i in prev[-3:]) + "\n\n" if prev else "")
+                    + "請校對以下片段：\n" + "\n".join(fmt(i) for i in batch))
+            todo.append((n, key, user))
+
+        def work(job: tuple[int, str, str]) -> JsonObject | None:
+            """在背景執行緒呼叫 AI；回應無法使用回傳 None（略過這批），無法重試的錯誤往上丟。"""
+            n, _, user = job
+            try:
+                data = llm.complete_json(system, user, FIX_SCHEMA, task=TASK)
+                if _parse(FixReply, data) is None:
+                    raise LLMError("回傳的格式與要求不符")
+                return data
+            except LLMError as exc:
+                if exc.fatal:
+                    raise
+                log.warning("語意校正第 %d 批失敗，略過：%s", n, exc)
+                return None
+
+        finished = 0
+
+        def on_done(i: int, data: JsonObject | None) -> None:
+            """在呼叫端的執行緒：存檔（每完成一批就存檔）並回報進度。"""
+            nonlocal finished
+            finished += 1
+            n, key, _user = todo[i]
+            reply = _parse(FixReply, data) if data is not None else None
+            replies[n] = reply.items if reply is not None else None
+            if data is not None and reply is not None:
                 saved[key] = data.get("items", [])
                 _save(checkpoint_file, saved)
                 result.batches += 1
+            report()
+
+        def report() -> None:
+            if progress and todo:
+                progress(100.0 * finished / len(todo), f"AI 語意校正中（已完成 {finished}/{len(todo)} 批）")
+
+        report()
+        run_batches(todo, work, on_done, workers, tick=report)
+
+        for n, batch in enumerate(batches, start=1):  # 依批次順序整理結果（與一批一批送相同）
+            items = replies.get(n)
+            if items is None:
+                result.notes.append(f"第 {n} 批 AI 回應無法使用，已略過")
+                continue
             ids = {_sid(idx): idx for idx, _ in batch}
             sent = dict(batch)  # 片段位置 → 送出的文字
             for item in items:
@@ -465,7 +499,6 @@ def suggest_fixes(
                         log.info("語意校正建議未通過驗證（%s）", problem)
                     continue
                 ai_text[hit] = (corrected, item.reason.strip())
-            prev = batch
     for idx, _stamp, _spk, text in lines:
         final = ai_text[idx][0] if idx in ai_text else rule_text[idx]
         if final == text:
@@ -545,9 +578,12 @@ def suggest_roles(
 def suggest_reassignments(
     lines: list[tuple[int, str, str, str]], info: MeetingInfo, speakers: list[str], names: dict[str, str],
     llm: LLMClient, max_chars: int = 12000, progress: ProgressFn | None = None,
-    checkpoint_file: Path | None = None, result: Suggestions | None = None,
+    checkpoint_file: Path | None = None, result: Suggestions | None = None, workers: int = 1,
 ) -> Suggestions:
-    """逐段檢查講者：標錯講者（建議改成已存在的講者）與可能混了兩個人的片段。lines 的講者欄是講者代號。"""
+    """逐段檢查講者：標錯講者（建議改成已存在的講者）與可能混了兩個人的片段。lines 的講者欄是講者代號。
+
+    workers：同時送出的段數（``[llm] concurrency``）；結果依段落順序處理，與一段一段送相同。
+    """
     result = result or Suggestions()
     if len(speakers) < 2:
         return result
@@ -557,33 +593,62 @@ def suggest_reassignments(
     model = llm.model_for(TASK)
     saved = _load(checkpoint_file)
     windows = _batches([(i, f"{_sid(i)} [{stamp}] {spk}：{text}") for i, stamp, spk, text in lines], max_chars)
-    prev: list[tuple[int, str]] = []
+    replies: dict[int, CheckReply | None] = {}  # 段落編號 → AI 回應（None＝無法使用）
+    todo: list[tuple[int, str, str]] = []  # (段落編號, 暫存鍵, 送出的內容)
     for n, window in enumerate(windows, start=1):
+        prev = windows[n - 2] if n > 1 else []  # 前文＝上一段送出的原文
         head = [t for _, t in prev[-5:]]
         body = [t for _, t in window]
         key = _key(PROMPT_VERSION, model, "check", context, head, body)
-        reply = _parse(CheckReply, saved[key]) if key in saved else None
-        if reply is not None:
+        cached = _parse(CheckReply, saved[key]) if key in saved else None
+        if cached is not None:
+            replies[n] = cached
             result.reused += 1
-        else:
-            if progress:
-                progress(100.0 * (n - 1) / len(windows), f"AI 講者檢查中（第 {n}/{len(windows)} 段）")
-            user = (context + "\n\n" + ("前文（只供參考）：\n" + "\n".join(head) + "\n\n" if head else "")
-                    + "請檢查的片段：\n" + "\n".join(body))
-            try:
-                data = llm.complete_json(CHECK_PROMPT, user, CHECK_SCHEMA, task=TASK)
-                reply = _parse(CheckReply, data)
-                if reply is None:
-                    raise LLMError("講者檢查的回傳格式與要求不符")
-            except LLMError as exc:
-                if exc.fatal:
-                    raise
-                result.notes.append(f"講者檢查第 {n} 段的 AI 回應無法使用，已略過")
-                prev = window
-                continue
+            continue
+        user = (context + "\n\n" + ("前文（只供參考）：\n" + "\n".join(head) + "\n\n" if head else "")
+                + "請檢查的片段：\n" + "\n".join(body))
+        todo.append((n, key, user))
+
+    def work(job: tuple[int, str, str]) -> JsonObject | None:
+        """在背景執行緒呼叫 AI；回應無法使用回傳 None，無法重試的錯誤往上丟。"""
+        _, _, user = job
+        try:
+            data = llm.complete_json(CHECK_PROMPT, user, CHECK_SCHEMA, task=TASK)
+            if _parse(CheckReply, data) is None:
+                raise LLMError("講者檢查的回傳格式與要求不符")
+            return data
+        except LLMError as exc:
+            if exc.fatal:
+                raise
+            return None
+
+    finished = 0
+
+    def on_done(i: int, data: JsonObject | None) -> None:
+        """在呼叫端的執行緒：存檔（每完成一段就存檔）並回報進度。"""
+        nonlocal finished
+        finished += 1
+        n, key, _user = todo[i]
+        reply = _parse(CheckReply, data) if data is not None else None
+        replies[n] = reply
+        if data is not None and reply is not None:
             saved[key] = data
             _save(checkpoint_file, saved)
             result.batches += 1
+        report()
+
+    def report() -> None:
+        if progress and todo:
+            progress(100.0 * finished / len(todo), f"AI 講者檢查中（已完成 {finished}/{len(todo)} 段）")
+
+    report()
+    run_batches(todo, work, on_done, workers, tick=report)
+
+    for n, window in enumerate(windows, start=1):  # 依段落順序整理結果
+        reply = replies.get(n)
+        if reply is None:
+            result.notes.append(f"講者檢查第 {n} 段的 AI 回應無法使用，已略過")
+            continue
         ids = {_sid(i): i for i, _ in window}
         for move in reply.reassign:
             idx = ids.get(move.id)
@@ -596,7 +661,6 @@ def suggest_reassignments(
             idx = ids.get(mixed.id)
             if idx is not None:
                 result.mixed.append(MixedSegment(idx, mixed.reason.strip()))
-        prev = window
     return result
 
 

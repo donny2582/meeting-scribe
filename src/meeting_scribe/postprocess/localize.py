@@ -32,9 +32,12 @@ from meeting_scribe.config import assets_dir
 from meeting_scribe.config_types import AppConfig
 from meeting_scribe.json_types import JsonObject
 from meeting_scribe.llm.base import LLMClient, LLMError
+from meeting_scribe.llm.parallel import llm_workers, run_batches
 from meeting_scribe.models import RawSegment, SttResult
 from meeting_scribe.postprocess.glossary import GlossaryEntry
 from meeting_scribe.postprocess.lang_detect import detect_language
+
+Batch = list[tuple[str, str]]  # 一批片段：[(片段編號, 文字)]
 
 log = logging.getLogger(__name__)
 
@@ -191,29 +194,51 @@ def localize_result(
     saved = _read_checkpoint(checkpoint_file)
     updated: dict[str, str] = {}
     failed = reused = 0
+    todo: list[tuple[int, Batch]] = []  # (批次編號, 片段)：需要呼叫 AI 的批次
     for n, batch in enumerate(batches, start=1):
         if all(sid in saved and saved[sid]["src"] == text for sid, text in batch):
             updated.update({sid: saved[sid]["out"] for sid, _ in batch})
             reused += 1
-            continue
-        if progress:
-            progress(100.0 * (n - 1) / max(len(batches), 1), f"AI 臺灣在地化中（第 {n}/{len(batches)} 批）")
+        else:
+            todo.append((n, batch))
+
+    def work(job: tuple[int, Batch]) -> dict[str, str] | None:
+        """在背景執行緒呼叫 AI（可重試一次）；兩次都未通過驗證回傳 None（保留 OpenCC 結果）。"""
+        n, batch = job
         user = "請校潤以下片段：\n" + _to_json(batch)
         for attempt in (1, 2):
             try:
                 data = llm.complete_json(system, user, SCHEMA, task="localize")
-                done = validate_batch(batch, data)
-                updated.update(done)
-                if checkpoint_file:
-                    saved.update({sid: {"src": text, "out": done[sid]} for sid, text in batch})
-                    checkpoint.write_json(checkpoint_file, saved)
-                break
+                return validate_batch(batch, data)
             except LLMError as exc:
                 if exc.fatal:
                     raise
                 if attempt == 2:
-                    failed += 1
                     log.warning("在地化第 %d 批未通過驗證，保留 OpenCC 結果：%s", n, exc)
+        return None
+
+    finished = 0
+
+    def on_done(i: int, done: dict[str, str] | None) -> None:
+        """在呼叫端的執行緒：套用結果、存檔、回報進度（每完成一批就存檔，中斷也不會遺失）。"""
+        nonlocal failed, finished
+        finished += 1
+        _n, batch = todo[i]
+        if done is None:
+            failed += 1
+        else:
+            updated.update(done)
+            if checkpoint_file:
+                saved.update({sid: {"src": text, "out": done[sid]} for sid, text in batch})
+                checkpoint.write_json(checkpoint_file, saved)
+        _report()
+
+    def _report() -> None:
+        if progress and todo:
+            progress(100.0 * finished / len(todo), f"AI 臺灣在地化中（已完成 {finished}/{len(todo)} 批）")
+
+    _report()
+    run_batches(todo, work, on_done, llm_workers(cfg), tick=_report)
     if progress:
         msg = f"AI 臺灣在地化完成（{reused} 批沿用先前結果）" if reused else "AI 臺灣在地化完成"
         progress(100.0, msg)

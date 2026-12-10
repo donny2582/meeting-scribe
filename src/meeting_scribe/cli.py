@@ -78,8 +78,16 @@ def _print_progress(pct: float, msg: str) -> None:
     tasks.py 做事時會不斷回報「做到幾 %、在做什麼」：
     GUI 收到後更新進度條，cli 收到後就用這個函式印成文字。
     5.1f＝總寬 5 個字元、小數 1 位（讓百分比對齊）；flush=True＝馬上印出，不等緩衝。
+    同一段文字連續回報時只印一次（AI 批次同時送出時，等候期間會重複回報以便檢查取消）。
     """
-    print(f"  [{pct:5.1f}%] {msg}", flush=True)
+    global _last_progress
+    line = f"  [{pct:5.1f}%] {msg}"
+    if line != _last_progress:
+        print(line, flush=True)
+        _last_progress = line
+
+
+_last_progress = ""
 
 
 def _glossary_args(args: argparse.Namespace) -> list[Path]:

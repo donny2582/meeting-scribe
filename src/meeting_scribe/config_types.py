@@ -141,6 +141,7 @@ class LlmConfig(TypedDict, total=False):
     speaker_check_chars: int
     max_retries: int
     timeout_sec: float
+    concurrency: int  # AI 批次同時送出的數量
     summary_model: str
     translate_model: str
     filler_model: str

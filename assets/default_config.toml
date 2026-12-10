@@ -75,6 +75,7 @@ correct_batch_chars = 2500      # 語意校正每批送出的字數
 speaker_check_chars = 12000     # 講者檢查每段送出的字數（要看得到前後對話）
 max_retries = 3
 timeout_sec = 600
+concurrency = 4                 # 在地化、刪贅字、AI 校正同時送出的批數（1＝一批一批送；最多 8）
 summary_model = ""        # 第 2 階段設定
 translate_model = ""
 filler_model = ""

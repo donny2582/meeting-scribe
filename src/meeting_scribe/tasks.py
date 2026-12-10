@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 from meeting_scribe.audio.preprocess import AudioCancelled, find_ffmpeg, preprocess_audio
 from meeting_scribe.config import ENGINE_KEYS, engine_config, get_secret, user_glossary_dir
 from meeting_scribe.config_types import AppConfig
+from meeting_scribe.llm.parallel import llm_workers
 from meeting_scribe.models import RawSegment, SttResult
 from meeting_scribe.postprocess.glossary import load_glossaries, stt_phrases
 from meeting_scribe.postprocess.lang_detect import LanguageRegistry
@@ -456,7 +457,8 @@ def clean_fillers(
     # 3. 逐批處理
     texts = [(f"S{i:05d}", s.text) for i, s in enumerate(segments)]
     max_chars = int(cfg.get("llm", {}).get("filler_batch_chars", 3000))
-    cleaned, report = clean_texts(texts, rule, llm, max_chars, report_fn, checkpoint_file)
+    cleaned, report = clean_texts(texts, rule, llm, max_chars, report_fn, checkpoint_file,
+                                  workers=llm_workers(cfg))
 
     # 4～5. 移除整段都是贅字的片段，記下保留的原始位置
     kept = [i for i in range(len(segments)) if cleaned[f"S{i:05d}"].strip(" ，。、,.!?！？")]
@@ -529,7 +531,7 @@ def suggest_corrections(
         suggest_fixes(
             lines, info, names, entries, build_reference(load_term_map(), entries), llm,
             int(llm_cfg.get("correct_batch_chars", 2500)), report,
-            work / "semantic.json" if work else None, result,
+            work / "semantic.json" if work else None, result, workers=llm_workers(cfg),
         )
         if llm is not None and want_roles:
             code_lines = [
@@ -545,7 +547,7 @@ def suggest_corrections(
             suggest_reassignments(
                 code_lines, info, speakers, {s: doc.display_name(s) for s in speakers}, llm,
                 int(llm_cfg.get("speaker_check_chars", 12000)), report,
-                work / "speaker_check.json" if work else None, result,
+                work / "speaker_check.json" if work else None, result, workers=llm_workers(cfg),
             )
     # 4. 中途失敗
     except LLMError as exc:

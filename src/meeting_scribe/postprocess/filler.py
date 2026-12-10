@@ -170,14 +170,17 @@ def clean_texts(
     max_chars: int = 3000,
     progress: ProgressFn | None = None,
     checkpoint_file: Path | None = None,
+    workers: int = 1,
 ) -> tuple[dict[str, str], CleanReport]:
     """刪除贅字。texts＝[(編號, 文字)]；rule(編號, 文字) 為規則層。回傳（編號 → 清理後文字, 統計）。
 
     有 llm 時：規則層結果作為備案，AI 層結果通過驗證才採用；每批存檔，可續跑。
     AI 發生無法重試的錯誤（金鑰、額度）時停止呼叫 AI，其餘段落使用規則層結果。
+    workers：同時送出的批數（``[llm] concurrency``）；1＝一批一批送。
     """
     from meeting_scribe import checkpoint
     from meeting_scribe.llm.base import LLMError
+    from meeting_scribe.llm.parallel import run_batches
 
     report = CleanReport(segments=len(texts))
     rule_out = {sid: rule(sid, text) for sid, text in texts}
@@ -189,41 +192,66 @@ def clean_texts(
     report.ai_used = True
     saved = _read_saved(checkpoint_file)
     batches = _batches([(sid, text) for sid, text in texts if strip_punct(text)], max_chars)
+    todo: list[tuple[int, list[tuple[str, str]]]] = []  # (批次編號, 片段)：需要呼叫 AI 的批次
     for n, batch in enumerate(batches, start=1):
         if all(sid in saved and saved[sid]["src"] == text for sid, text in batch):
             for sid, text in batch:
                 out = saved[sid]["out"]  # None＝AI 沒有回傳這段 → 用規則層
                 result[sid] = out if out is not None and _accept(out, text) else rule_out[sid]
             report.reused_batches += 1
-            continue
-        if progress:
-            progress(100.0 * (n - 1) / len(batches), f"AI 刪除贅字中（第 {n}/{len(batches)} 批）")
+        else:
+            todo.append((n, batch))
+
+    def work(job: tuple[int, list[tuple[str, str]]]) -> dict[str, str] | None:
+        """在背景執行緒呼叫 AI；可重試的錯誤回傳 None（這一批用規則層），無法重試的錯誤往上丟。"""
+        n, batch = job
         user = "請刪除以下片段的贅字：\n" + json.dumps(
             {"items": [{"id": sid, "text": text} for sid, text in batch]}, ensure_ascii=False)
         try:
             data = llm.complete_json(SYSTEM_PROMPT, user, SCHEMA, task="filler")
         except LLMError as exc:
             if exc.fatal:
-                report.ai_error = str(exc)
-                log.warning("刪除贅字的 AI 呼叫停止，其餘段落使用規則層：%s", exc)
-                break
+                raise
             log.warning("刪除贅字第 %d 批失敗，使用規則層：%s", n, exc)
-            continue
+            return None
         got: dict[str, str] = {}  # 逐項寬鬆讀取：格式不對的項目當作沒回傳
         for item in as_list(data.get("items")):
             obj = as_object(item)
             if "id" in obj:
                 got[as_str(obj["id"])] = as_str(obj.get("text")).strip()
-        for sid, text in batch:
-            out = got.get(sid)
-            if out is not None and _accept(out, text):
-                result[sid] = out
-            else:
-                report.ai_rejected += 1  # 沒回傳或改寫了內容 → 用規則層
-            saved[sid] = {"src": text, "out": out}  # 沒回傳的也記下，這一批下次直接沿用，不重複計費
-        report.ai_batches += 1
-        if checkpoint_file:
-            checkpoint.write_json(checkpoint_file, saved)
+        return got
+
+    finished = 0
+
+    def on_done(i: int, got: dict[str, str] | None) -> None:
+        """在呼叫端的執行緒：驗證、套用、存檔（每完成一批就存檔，中斷也不會遺失）。"""
+        nonlocal finished
+        finished += 1
+        if got is not None:
+            for sid, text in todo[i][1]:
+                out = got.get(sid)
+                if out is not None and _accept(out, text):
+                    result[sid] = out
+                else:
+                    report.ai_rejected += 1  # 沒回傳或改寫了內容 → 用規則層
+                saved[sid] = {"src": text, "out": out}  # 沒回傳的也記下，這一批下次直接沿用，不重複計費
+            report.ai_batches += 1
+            if checkpoint_file:
+                checkpoint.write_json(checkpoint_file, saved)
+        _report()
+
+    def _report() -> None:
+        if progress and todo:
+            progress(100.0 * finished / len(todo), f"AI 刪除贅字中（已完成 {finished}/{len(todo)} 批）")
+
+    _report()
+    try:
+        run_batches(todo, work, on_done, workers, tick=_report)
+    except LLMError as exc:
+        if not exc.fatal:
+            raise
+        report.ai_error = str(exc)
+        log.warning("刪除贅字的 AI 呼叫停止，其餘段落使用規則層：%s", exc)
     return _finish(result, report)
 
 
