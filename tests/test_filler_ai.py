@@ -112,3 +112,22 @@ def test_clean_fillers_for_document(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [s.text for s in out] == ["對，我們開始。", "we, agree."]  # 「嗯。」整段移除
     assert segs[0].text == "嗯。"  # 原始片段不變
     assert any("只用規則" in m for m in messages) and not rep.ai_used
+
+
+def test_deleted_rows_reuse_saved_results(tmp_path: Path) -> None:
+    """刪除逐字稿的列之後編號會位移：原文沒變的段落仍沿用暫存，不重複呼叫 AI（不重複計費）。"""
+    ckpt = tmp_path / "filler.json"
+    texts = [(f"S{i:05d}", f"嗯，第{i}段內容那個，好。") for i in range(5)]
+
+    def ai(t: str) -> str:
+        return t.replace("嗯，", "").replace("那個，", "")
+
+    first = FakeLLM(ai)
+    before, _ = clean_texts(texts, rule, first, max_chars=40, checkpoint_file=ckpt)
+    assert first.calls
+    remaining = [text for i, (_, text) in enumerate(texts) if i != 1]  # 刪掉第 2 列，後面的編號往前移
+    shifted = [(f"S{i:05d}", text) for i, text in enumerate(remaining)]
+    second = FakeLLM(ai)
+    after, rep = clean_texts(shifted, rule, second, max_chars=40, checkpoint_file=ckpt)
+    assert second.calls == [] and rep.reused_batches > 0
+    assert list(after.values()) == [v for i, v in enumerate(before.values()) if i != 1]

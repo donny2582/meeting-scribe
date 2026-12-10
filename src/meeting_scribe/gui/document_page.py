@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -179,8 +180,15 @@ class DocumentPage(QWidget):
         self.undo_button.clicked.connect(self.undo)
         self.restore_button = QPushButton("還原原本內容…")
         self.restore_button.clicked.connect(self.restore_original)
+        self.delete_button = QPushButton("刪除選取的列")
+        self.delete_button.setToolTip("刪除表格中選取的整列（可以按住 Ctrl 或 Shift 選多列；也可以按 Delete 鍵或按右鍵）。\n"
+                                      "刪除後反悔可以按「↶ 復原」。")
+        self.delete_button.clicked.connect(self.delete_selected_rows)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._table_menu)
         tools.addWidget(rename)
         tools.addWidget(merge)
+        tools.addWidget(self.delete_button)
         tools.addWidget(self.correct_button)
         tools.addSpacing(16)
         tools.addWidget(self.undo_button)
@@ -190,6 +198,9 @@ class DocumentPage(QWidget):
         sc = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self.transcript_box)
         sc.activated.connect(self.undo)
         sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        delete_key = QShortcut(QKeySequence(QKeySequence.StandardKey.Delete), self.table)
+        delete_key.activated.connect(self.delete_selected_rows)
+        delete_key.setContext(Qt.ShortcutContext.WidgetShortcut)  # 只在表格（非編輯儲存格）時有效
         self._update_history_buttons()
         tools.addWidget(self.count_label)
         v.addWidget(self.table, 1)
@@ -866,6 +877,48 @@ class DocumentPage(QWidget):
                  + (f"、{moved} 段改講者" if moved else "") + (f"（{skipped} 處原文已改過，略過）" if skipped else ""))
         self._after_history_change("已套用 AI 校正", label)
 
+    def _selected_rows(self) -> list[int]:
+        """表格中選取的列（由上到下）。"""
+        return sorted({index.row() for index in self.table.selectionModel().selectedRows()})
+
+    def _table_menu(self, pos: Any) -> None:
+        """表格的右鍵選單。"""
+        if self.doc is None or getattr(self, "_busy", False):
+            return
+        row = self.table.rowAt(pos.y())
+        if row >= 0 and row not in self._selected_rows():
+            self.table.selectRow(row)  # 在沒選取的列上按右鍵：改選這一列
+        rows = self._selected_rows()
+        if not rows:
+            return
+        menu = QMenu(self)
+        action = menu.addAction(f"刪除選取的 {len(rows)} 列" if len(rows) > 1 else "刪除這一列")
+        action.triggered.connect(self.delete_selected_rows)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def delete_selected_rows(self) -> None:
+        """刪除選取的整列（可以按「↶ 復原」反悔）。"""
+        if self.doc is None or getattr(self, "_busy", False):
+            return
+        if self.table.state() == QAbstractItemView.State.EditingState:
+            return  # 正在編輯儲存格時，Delete 鍵交給儲存格自己處理
+        rows = self._selected_rows()
+        if not rows:
+            QMessageBox.information(self, "刪除列", "請先在表格中點選要刪除的列（按住 Ctrl 或 Shift 可以選多列）。")
+            return
+        if len(rows) == len(self.doc.segments):
+            QMessageBox.information(self, "刪除列", "不能刪除全部的列：逐字稿至少要留一列。")
+            return
+        first = self.doc.segments[rows[0]]
+        stamp = _hms(first.start) if self.doc.has_timecodes else f"第 {rows[0] + 1} 段"
+        label = f"刪除 {stamp} 的一列" if len(rows) == 1 else f"刪除 {len(rows)} 列（從 {stamp} 起）"
+        self.history.record(self.doc, label)
+        self.doc.delete_rows(rows)
+        self.table.clearSelection()
+        self._after_history_change("已刪除", label + "（可以按「↶ 復原」）")
+        if self.doc.segments:
+            self.table.selectRow(min(rows[0], len(self.doc.segments) - 1))  # 方便連續刪除
+
     # ---- 復原、還原原本內容 ----
     def _update_history_buttons(self) -> None:
         editable = self.doc is not None and not getattr(self, "_busy", False)
@@ -873,6 +926,7 @@ class DocumentPage(QWidget):
         self.undo_button.setEnabled(editable and undo is not None)
         self.restore_button.setEnabled(editable)
         self.correct_button.setEnabled(editable)
+        self.delete_button.setEnabled(editable)
         self.draft_folder_button.setEnabled(self.doc is not None)
         self.undo_button.setToolTip(f"復原：{undo}（Ctrl+Z）" if undo else "沒有可以復原的修改")
         self.restore_button.setToolTip("逐字稿內容與講者回到原本（轉錄或匯入時）的樣子；會議資訊不受影響。"

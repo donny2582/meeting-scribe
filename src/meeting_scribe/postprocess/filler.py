@@ -193,10 +193,12 @@ def clean_texts(
     saved = _read_saved(checkpoint_file)
     batches = _batches([(sid, text) for sid, text in texts if strip_punct(text)], max_chars)
     todo: list[tuple[int, list[tuple[str, str]]]] = []  # (批次編號, 片段)：需要呼叫 AI 的批次
+    # 用原文對照暫存（不用編號）：刪除或合併列之後編號會位移，原文沒變的段落仍沿用，不重複計費
+    by_src = {item["src"]: item["out"] for item in saved.values()}
     for n, batch in enumerate(batches, start=1):
-        if all(sid in saved and saved[sid]["src"] == text for sid, text in batch):
+        if all(text in by_src for _, text in batch):
             for sid, text in batch:
-                out = saved[sid]["out"]  # None＝AI 沒有回傳這段 → 用規則層
+                out = by_src[text]  # None＝AI 沒有回傳這段 → 用規則層
                 result[sid] = out if out is not None and _accept(out, text) else rule_out[sid]
             report.reused_batches += 1
         else:

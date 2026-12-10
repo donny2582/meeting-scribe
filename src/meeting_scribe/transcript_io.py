@@ -18,6 +18,7 @@ r"""逐字稿文件：從轉錄結果建立、從既有逐字稿檔匯入、儲�
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -144,6 +145,37 @@ class TranscriptDocument(BaseModel):
         self.speaker_names.pop(source, None)
         self.edited = self.edited or changed > 0
         return changed
+
+    # ---- 刪除整列 ----
+    def delete_rows(self, rows: Iterable[int]) -> int:
+        """刪除指定的列（片段），回傳刪除的列數。
+
+        列號會影響「手動修改」標記與 AI 校正比對（基準、校正後講者、淡黃色列、還原講者），
+        刪除後這些都改對應到新的列號，其他列的標記與「還原講者」照常可用。
+        「原本內容」（original_segments）不變：「還原原本內容」會把刪掉的列也找回來。
+        """
+        drop = {r for r in rows if 0 <= r < len(self.segments)}
+        if not drop:
+            return 0
+        new_index: dict[int, int] = {}
+        for old in range(len(self.segments)):
+            if old not in drop:
+                new_index[old] = len(new_index)
+        self.segments = [s for i, s in enumerate(self.segments) if i not in drop]
+        self.manual_cells = [(new_index[r], c) for r, c in self.manual_cells if r in new_index]
+        review = self.ai_review
+        if review is not None:
+            if len(review.baseline) == len(new_index) + len(drop):
+                self.ai_review = review.model_copy(update={
+                    "baseline": [s for i, s in enumerate(review.baseline) if i not in drop],
+                    "corrected_speakers": [s for i, s in enumerate(review.corrected_speakers) if i not in drop],
+                    "unmatched": [new_index[r] for r in review.unmatched if r in new_index],
+                    "restored": [new_index[r] for r in review.restored if r in new_index],
+                })
+            else:  # 比對狀態與列數已經對不上（不應發生）：不再標記，避免標錯列
+                self.ai_review = None
+        self.edited = True
+        return len(drop)
 
     # ---- 存讀 ----
     def save(self, folder: Path | None = None) -> Path:

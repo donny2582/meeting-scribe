@@ -144,3 +144,40 @@ def test_old_document_restores_to_opened_state(page: Any, tmp_path: Path) -> Non
     page.merge_speakers()
     page.restore_original()
     assert _speakers(page) == ["主席", "講者2", "講者3"]  # 回到這次開啟時的內容
+
+# ---- 刪除整列 ----
+def test_delete_rows_keeps_marks_on_the_right_rows(tmp_path: Path) -> None:
+    from meeting_scribe.postprocess import ai_review
+
+    segs = _segments() + [RawSegment(start=15, end=18, speaker="講者1", text="散會。")]
+    doc = TranscriptDocument(source="t", folder=str(tmp_path), segments=segs)
+    corrected = list(doc.segments)
+    corrected[3] = corrected[3].model_copy(update={"speaker": "主席"})  # AI 把第 4 列的講者改成主席
+    doc.segments = corrected
+    ai_review.start_review(doc, segs, "測試", unmatched=[2])
+    doc.mark_manual(0, 2)
+    doc.mark_manual(3, 2)
+    assert doc.delete_rows([1, 99]) == 1  # 超出範圍的列號忽略
+    assert [s.text for s in doc.segments] == ["好，我們開始開會。", "公路局報告。", "散會。"]
+    assert doc.manual_cells == [(0, 2), (2, 2)]  # 標記跟著列走
+    assert doc.ai_review is not None and doc.ai_review.unmatched == [1]
+    assert ai_review.can_restore(doc, 2) and not ai_review.can_restore(doc, 1)
+    ai_review.set_restored(doc, 2, True)  # 還原講者仍對到正確的列
+    assert doc.segments[2].speaker == "講者1"
+    assert doc.restore_original() and len(doc.segments) == 4  # 還原原本內容會把刪掉的列找回來
+
+
+def test_delete_rows_in_gui_and_undo(page: Any) -> None:
+    page.table.selectRow(0)
+    page.table.selectionModel().select(  # 按住 Ctrl 再選第 3 列
+        page.table.model().index(2, 0),
+        page.table.selectionModel().SelectionFlag.Select | page.table.selectionModel().SelectionFlag.Rows)
+    page.delete_selected_rows()
+    assert page.table.rowCount() == 1 and page.table.item(0, 2).text() == "請公路局說明進度。"
+    assert "刪除 2 列（從 00:00:00 起）" in page.undo_button.toolTip() and page.dirty
+    assert "共 1 段、1 位講者" in page.count_label.text()
+    page.table.selectRow(0)
+    page.delete_selected_rows()  # 不能刪掉全部的列
+    assert page.table.rowCount() == 1
+    page.undo()
+    assert _speakers(page) == ["講者1", "講者2", "講者3"]
