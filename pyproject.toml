@@ -18,7 +18,7 @@ build-backend = "setuptools.build_meta"     # 實際負責打包的程式
 
 [project]
 name = "meeting-scribe"                          # 套件名稱（pip 用，所以用連字號）
-version = "0.5.6"                                # 版本號：發佈新版時要更新（「版本」分頁與安裝檔都會用到）
+version = "0.5.7"                                # 版本號：發佈新版時要更新（「版本」分頁與安裝檔都會用到）
 description = "會議紀錄產生器（MeetingScribe）"
 requires-python = ">=3.11"                       # 最低需要的 Python 版本
 
