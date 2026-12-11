@@ -64,3 +64,9 @@
   轉錄結果（stt_result.json）、分段（chunks/）、Soniox 已送出的工作（soniox_job_*.json，伺服器完成就取回不重送）、
   在地化每批（localize.json）。中斷時保留已完成部分並在訊息說明「再按開始轉錄會從中斷處繼續、不重複計費」。
   **第 2 階段之後新增的 AI 步驟（刪贅字、翻譯、摘要）也必須照這個模式逐批存檔、可續跑。**
+- **AI 批次同時送出**：在地化、刪贅字、AI 校正的各批由 `llm/parallel.py` 的 `run_batches` 同時送出（`[llm] concurrency`，出廠 4、範圍 1～8）。
+  AI 呼叫放 `work`（背景執行緒），存檔與統計放 `on_done`（呼叫端執行緒）；錯誤或取消時已送出的批次等回來並存檔。新增可分批的 AI 步驟也照這個模式。
+- **畫面不可卡住**（大型會議 2 小時、數百段）：會花時間的工作一律在背景執行；外部程式（ffmpeg、PowerShell）要有時間上限並可取消；
+  逐字稿表格只改一列時用 `_refresh_row`，整張重畫（`_fill_table`）時先關閉自動欄寬（`_auto_width`）。
+- **逐字稿刪除整列**（`TranscriptDocument.delete_rows`）：以列號記錄的資料（`manual_cells`、`AiReview`）要跟著改列號；
+  刪贅字暫存以原文對照（不以編號），刪列後不重複計費。
